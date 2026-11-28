@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>ティックリプレイ USDJPY</title>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script src="live-signal.js?v=20261126"></script>
 <style>
 *{box-sizing:border-box}
 body{font-family:"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif;margin:0;background:#eef2f7;color:#1e293b;-webkit-text-size-adjust:100%}
@@ -67,6 +68,14 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
 .periodControl{display:inline-flex;align-items:center;gap:7px}
 .periodControl input{width:86px;text-align:center;font-variant-numeric:tabular-nums}
 .indicatorState{margin-left:auto;color:#64748b;font-size:12px;font-variant-numeric:tabular-nums}
+.replaySpeed{margin:6px 0 8px;padding:8px 11px;border:1px solid #dbe7ef;border-radius:8px;background:#f8fafc}
+.replaySpeedHead{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:2px 10px;color:#526779;font-size:11px}
+.replaySpeedHead strong{color:#334155;font-size:12px}
+.replaySpeedMetrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:7px}
+.replaySpeedMetrics div{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;color:#475569;font-size:11px}
+.replaySpeedMetrics output{font-size:16px;color:#172033;font-weight:700;font-variant-numeric:tabular-nums}
+.replaySpeedHead [data-bias="long"]{color:#15803d}
+.replaySpeedHead [data-bias="short"]{color:#b91c1c}
 .stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
 .stat{flex:1 1 120px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center}
 .stat .label{font-size:11px;color:#64748b}
@@ -181,6 +190,17 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
       </label>
       <span class="indicatorState" id="smaState">SMA75｜過去75本の終値平均</span>
     </div>
+    <section class="replaySpeed" aria-label="USDJPYの上昇・下落速度">
+      <div class="replaySpeedHead">
+        <strong>USDJPY <span id="replaySpeedBias">データ不足</span></strong>
+        <span id="replaySpeedWindow"></span>
+      </div>
+      <div class="replaySpeedMetrics">
+        <div><span>上昇速度</span><output id="replaySpeedUp" aria-label="上昇速度 pips/本">—</output></div>
+        <div><span>下落速度</span><output id="replaySpeedDown" aria-label="下落速度 pips/本">—</output></div>
+        <div><span>速度差</span><output id="replaySpeedDiff" aria-label="速度差 pips/本">—</output></div>
+      </div>
+    </section>
     <div class="chartWrap">
       <div id="chart"></div>
       <button id="pairToggleBtn" class="pairToggle" type="button" aria-label="ドル円と円ドルの表示切替">表示: USDJPY</button>
@@ -336,6 +356,9 @@ let displayPair = PAIR;
 let SMA_WARMUP_CLOSES = [];
 let SMA_PREFIX = [];
 let SMA_BY_BAR = [];
+let speedBidBars = [];
+let speedWarmupCount = 0;
+let lastSpeedMinute = null;
 
 let position = null; // { dir: 'buy'|'sell', entryPrice, entryTime, lot }
 let positionLine = null;
@@ -1382,6 +1405,28 @@ function minuteClosesFromTicks(ticks) {
   return closes;
 }
 
+function addSpeedBidTick(bars, minute, bid) {
+  const last = bars.at(-1);
+  if (last?.time === minute) last.close = bid;
+  else bars.push({ time: minute, open: bid, close: bid });
+}
+
+function renderReplaySpeed(barIndex) {
+  const minute = BARS[barIndex].t;
+  if (minute === lastSpeedMinute) return;
+  lastSpeedMinute = minute;
+  const speed = UsdJpySignal.speedAt(speedBidBars, minute, speedWarmupCount + barIndex);
+  const bias = document.getElementById('replaySpeedBias');
+  bias.dataset.bias = speed.bias || '';
+  bias.textContent = !speed.ready ? 'データ不足' : speed.bias === 'long' ? '買い優勢' : speed.bias === 'short' ? '売り優勢' : '中立';
+  const clock = minute => fmtTime(minute * 1000).slice(11, 16);
+  document.getElementById('replaySpeedWindow').textContent =
+    `${clock(speed.from)}〜${clock(speed.to)} JST · ${speed.count}/${UsdJpySignal.config.speedMinutes}本 · pips/本`;
+  document.getElementById('replaySpeedUp').textContent = speed.ready ? speed.up.toFixed(2) : '—';
+  document.getElementById('replaySpeedDown').textContent = speed.ready ? speed.down.toFixed(2) : '—';
+  document.getElementById('replaySpeedDiff').textContent = speed.ready ? Math.abs(speed.diff).toFixed(2) : '—';
+}
+
 function rebuildSmaCache() {
   const closes = SMA_WARMUP_CLOSES.concat(BARS.map(bar => bar.c)).map(toDisplayPrice);
   SMA_PREFIX = new Array(closes.length + 1).fill(0);
@@ -1678,6 +1723,15 @@ async function loadRange() {
 function buildAndShow(ticks, startStr, endStr, warmupTicks) {
   TICKS = ticks;
   N = TICKS.length;
+  speedBidBars = [];
+  lastSpeedMinute = null;
+  const firstMinute = Math.floor((TICKS[0].t + JST_OFFSET_MS) / 60000) * 60;
+  const speedHistoryStart = firstMinute - UsdJpySignal.config.speedMinutes * 60;
+  for (const tick of warmupTicks || []) {
+    const minute = Math.floor((tick.t + JST_OFFSET_MS) / 60000) * 60;
+    if (minute >= speedHistoryStart && minute < firstMinute) addSpeedBidTick(speedBidBars, minute, tick.b);
+  }
+  speedWarmupCount = speedBidBars.length;
 
   // JST表示用にシフトした時刻で1分足を構成（lightweight-chartsにUTCとして渡す表示ハック）
   const bars = [];
@@ -1685,6 +1739,7 @@ function buildAndShow(ticks, startStr, endStr, warmupTicks) {
   for (let i = 0; i < N; i++) {
     const disp = TICKS[i].t + JST_OFFSET_MS;
     const minute = Math.floor(disp / 60000) * 60;
+    addSpeedBidTick(speedBidBars, minute, TICKS[i].b);
     if (minute !== curMinute) {
       bars.push({ t: minute, o: TICKS[i].m, h: TICKS[i].m, l: TICKS[i].m, c: TICKS[i].m, s: i });
       curMinute = minute;
@@ -1845,6 +1900,7 @@ function renderStats(i) {
     `${formatDisplayPrice(displayOhlc.low)} / ${formatDisplayPrice(displayOhlc.close)}`;
   document.getElementById('progressLabel').textContent = `${(i+1).toLocaleString()} / ${N.toLocaleString()}`;
   document.getElementById('seekBar').value = Math.round((i / (N-1)) * 1000);
+  renderReplaySpeed(curBarId);
   renderPositionStatus(i);
 }
 
