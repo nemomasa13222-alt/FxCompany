@@ -6,6 +6,7 @@
 <title>ティックリプレイ USDJPY</title>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
+<script src="range-overlay.js?v=20261129"></script>
 <style>
 *{box-sizing:border-box}
 body{font-family:"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif;margin:0;background:#eef2f7;color:#1e293b;-webkit-text-size-adjust:100%}
@@ -190,6 +191,7 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
         <input type="number" id="smaPeriodInput" min="2" max="500" step="1" value="75" inputmode="numeric" aria-label="SMA期間">
         <span class="axislabel">本</span>
       </label>
+      <label class="indicatorToggle"><input type="checkbox" id="rangeToggle"> レンジを表示</label>
       <span class="indicatorState" id="smaState">SMA75｜過去75本の終値平均</span>
     </div>
     <section class="replaySpeed" aria-label="USDJPYの上昇・下落速度">
@@ -262,7 +264,7 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
     </div>
     <div class="markerControls">
       <label><input type="checkbox" id="showCurrentMarkers">今回のエントリー・決済をチャートに表示</label>
-      <span class="sub" style="margin:0">BUY/SELLの位置と決済pipsを確認できます</span>
+      <span class="sub" style="margin:0">エントリー価格は横点線で表示します</span>
     </div>
     <div class="sub" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
       <span>取引履歴</span>
@@ -343,9 +345,7 @@ let simMs = 0;
 let lastFrameTs = null;
 let chart = null, series = null, smaSeries = null;
 let priceMargin = 0.1;
-let pendingEventMarker = null; // { epoch, label } イベントプルダウンから読み込んだ時だけセット
 let pendingEventReplayEpoch = null;
-let activeEventMarker = null;
 let pendingEventContext = null;
 let activeEventContext = null;
 let pendingNormalContext = null;
@@ -353,6 +353,8 @@ let activeNormalContext = null;
 let loadRequestId = 0;
 let autoScaleOn = true;
 let smaOn = true;
+let rangesOn = false;
+let rangeWarmup = [], rangeFrames = null, rangeLayer = null;
 let smaPeriod = 75;
 let displayPair = PAIR;
 let SMA_WARMUP_CLOSES = [];
@@ -363,7 +365,9 @@ let speedWarmupCount = 0;
 let lastSpeedMinute = null;
 
 let position = null; // { dir: 'buy'|'sell', entryPrice, entryTime, lot }
-let positionLine = null;
+const entryPriceLines = new Map();
+let shownPositionFills = 0;
+let positionWasReady = false;
 let tradeHistory = [];
 const HISTORY_KEY = 'tickReplayTradeHistory_' + PAIR;
 const LOT_KEY = 'tickReplayTradeLot_' + PAIR;
@@ -1068,11 +1072,12 @@ function saveReplayState(force = false) {
     speed: document.getElementById('speedSel').value,
     smaOn,
     smaPeriod,
+    rangesOn,
      displayPair,
     priceMargin,
     autoScaleOn,
     visibleRange,
-    eventMarker: activeEventMarker ? { ...activeEventMarker } : null,
+
     eventContext: activeEventContext ? { ...activeEventContext } : null,
     normalContext: activeNormalContext ? { ...activeNormalContext } : null,
   };
@@ -1102,7 +1107,6 @@ function tickIndexAtOrAfter(epoch) {
 function restoreReplayState(state, startStr, endStr) {
   if (!state || state.start !== startStr || state.end !== endStr || !Number.isFinite(state.replayEpoch)) return false;
   const restoreEpoch = Math.max(TICKS[0].t, Math.min(TICKS[TICKS.length - 1].t, state.replayEpoch));
-  activeEventMarker = state.eventMarker || activeEventMarker;
   activeEventContext = state.eventContext ? { ...state.eventContext } : null;
   if (activeEventContext) activeNormalContext = null;
   else if (state.normalContext) activeNormalContext = { ...state.normalContext };
@@ -1139,26 +1143,37 @@ function visibleTrades() {
     .filter(trade => trade.entryTime >= from && trade.exitTime <= to);
 }
 
-function appendEntryMarkers(markers, trade, from, to, color, prefix) {
-  const entries = trade.entries || [trade];
-  for (const [index, fill] of entries.entries()) {
+function appendEntryLines(lines, trade, from, to, overrideColor) {
+  let count = 0;
+  for (const fill of trade.entries || [trade]) {
     const epoch = Number(fill.entryTime);
-    if (epoch < from || epoch > to) continue;
-    const time = nearestBarTime(Math.floor((epoch + JST_OFFSET_MS) / 60000) * 60);
-    if (time == null) continue;
-    const buy = trade.dir === 'buy';
-    const number = trade.entries ? ` ${index + 1}/2` : '';
-    markers.push({
-      time,
-      position: buy ? 'belowBar' : 'aboveBar',
-      color: color || (buy ? '#16a34a' : '#dc2626'),
-      shape: buy ? 'arrowUp' : 'arrowDown',
-      text: `${prefix}${buy ? 'BUY' : 'SELL'}${number} ${formatDisplayPrice(toDisplayPrice(Number(fill.entryPrice)))}`,
-    });
+    const price = toDisplayPrice(Number(fill.entryPrice));
+    if (!Number.isFinite(epoch) || epoch < from || epoch > to || !Number.isFinite(price)) continue;
+    const color = overrideColor || (trade.dir === 'buy' ? '#16a34a' : '#dc2626');
+    lines.set(price + '|' + color, { price, color });
+    count++;
+  }
+  return count;
+}
+
+function syncEntryLines(lines) {
+  for (const [key, priceLine] of entryPriceLines) {
+    if (!lines.has(key)) {
+      series.removePriceLine(priceLine);
+      entryPriceLines.delete(key);
+    }
+  }
+  for (const [key, options] of lines) {
+    if (!entryPriceLines.has(key)) {
+      entryPriceLines.set(key, series.createPriceLine({
+        ...options, lineStyle: LightweightCharts.LineStyle.Dotted, lineWidth: 1,
+        axisLabelVisible: false, title: '',
+      }));
+    }
   }
 }
 
-function appendTradeMarkers(markers, trades, options = {}) {
+function appendTradeMarkers(markers, lines, trades, options = {}) {
   const color = options.color || null;
   const prefix = options.prefix ? `${options.prefix} ` : '';
   const from = TICKS.length ? TICKS[0].t : -Infinity;
@@ -1170,7 +1185,7 @@ function appendTradeMarkers(markers, trades, options = {}) {
     const exitTime = exitEpoch >= from && exitEpoch <= to
       ? nearestBarTime(Math.floor((exitEpoch + JST_OFFSET_MS) / 60000) * 60)
       : null;
-    appendEntryMarkers(markers, trade, from, to, color, prefix);
+    appendEntryLines(lines, trade, from, to, color);
     if (exitTime != null) {
       markers.push({
         time: exitTime,
@@ -1189,18 +1204,20 @@ function refreshChartMarkers(forceCurrentHistory = false) {
   if (exportBtn) exportBtn.disabled = trades.length === 0;
   if (!series || !BARS.length || !TICKS.length) return;
 
-  const markers = activeEventMarker ? [activeEventMarker] : [];
-  if (forceCurrentHistory || showCurrentMarkers) appendTradeMarkers(markers, trades);
+  const markers = [];
+  const lines = new Map();
+  if (forceCurrentHistory || showCurrentMarkers) appendTradeMarkers(markers, lines, trades);
   if (!forceCurrentHistory && showComparedMarkers) {
     const runs = comparisonRunPool();
     const runA = runs.find(run => run.id === document.getElementById('compareRunA')?.value);
     const runB = runs.find(run => run.id === document.getElementById('compareRunB')?.value);
     if (runA && runB && runA.id !== runB.id) {
-      appendTradeMarkers(markers, runA.trades, { color: '#1d4ed8', prefix: runDisplayName(runA) });
-      appendTradeMarkers(markers, runB.trades, { color: runB.source === 'dmm_actual' ? '#f59e0b' : '#0891b2', prefix: runDisplayName(runB) });
+      appendTradeMarkers(markers, lines, runA.trades, { color: '#1d4ed8', prefix: runDisplayName(runA) });
+      appendTradeMarkers(markers, lines, runB.trades, { color: runB.source === 'dmm_actual' ? '#f59e0b' : '#0891b2', prefix: runDisplayName(runB) });
     }
   }
-  if (position) appendEntryMarkers(markers, position, TICKS[0].t, currentReplayEpoch(), null, '保有 ');
+  shownPositionFills = position ? appendEntryLines(lines, position, TICKS[0].t, currentReplayEpoch()) : 0;
+  syncEntryLines(lines);
   markers.sort((a, b) => a.time - b.time);
   series.setMarkers(markers);
 }
@@ -1215,25 +1232,6 @@ function updateTradeButtons() {
   sell.textContent = position?.dir === 'sell' && !position.entries ? 'SELL 追加' : 'SELL';
   close.disabled = !canClosePosition();
   close.textContent = position?.entries ? '一括決済' : '決済';
-}
-
-function addPositionLine(dir, entryPrice) {
-  removePositionLine();
-  positionLine = series.createPriceLine({
-    price: toDisplayPrice(entryPrice),
-    color: dir === 'buy' ? '#16a34a' : '#dc2626',
-    lineWidth: 2,
-    lineStyle: LightweightCharts.LineStyle.Dashed,
-    axisLabelVisible: true,
-    title: position?.entries ? '平均価格' : dir === 'buy' ? 'BUY' : 'SELL',
-  });
-}
-
-function removePositionLine() {
-  if (positionLine) {
-    series.removePriceLine(positionLine);
-    positionLine = null;
-  }
 }
 
 function validOrderLot() {
@@ -1273,7 +1271,6 @@ function openPosition(dir) {
   } else {
     position = { dir, ...fill };
   }
-  removePositionLine();
   updateTradeButtons();
   renderPositionStatus(curIdx);
   refreshChartMarkers();
@@ -1290,7 +1287,6 @@ function closePosition() {
   });
   saveHistory();
   position = null;
-  removePositionLine();
   updateTradeButtons();
   renderPositionStatus(curIdx);
   renderHistory();
@@ -1300,7 +1296,7 @@ function closePosition() {
 
 function cancelPosition(persist = true) {
   position = null;
-  removePositionLine();
+
   updateTradeButtons();
   renderPositionStatus(-1);
   refreshChartMarkers();
@@ -1314,12 +1310,14 @@ function renderPositionStatus(i) {
   const barStatusEl = document.getElementById('barStatus');
   const barPnlEl = document.getElementById('barPnl');
   const ready = canClosePosition();
-  if (ready !== !!positionLine) {
-    if (ready) addPositionLine(position.dir, position.entryPrice);
-    else removePositionLine();
+  if (ready !== positionWasReady) {
+    positionWasReady = ready;
     updateTradeButtons();
-    refreshChartMarkers();
   }
+  const fills = position && currentReplayEpoch() >= position.entryTime
+    ? (ready ? position.entries?.length || 1 : 1)
+    : 0;
+  if (fills !== shownPositionFills) refreshChartMarkers();
   if (!ready) {
     const label = position ? 'エントリー時刻より前' : 'ポジションなし';
     statusEl.textContent = label;
@@ -1512,12 +1510,19 @@ function refreshSmaDisplay() {
   renderSmaAtCurrentBar(curBarId, toDisplayPrice(c), true);
 }
 
+function renderReplayRanges(index, force = false) {
+  if (!rangeLayer || index < 0) return;
+  if (rangesOn) rangeFrames ??= TickReplayRanges.prepare(rangeWarmup, TICKS);
+  rangeLayer.show(rangesOn ? TickReplayRanges.at(rangeFrames, index) : null, BARS[0].t, force);
+}
+
 function syncRangeUrl(startStr, endStr) {
   const params = new URLSearchParams(location.search);
   params.set('start', startStr);
   params.set('end', endStr);
   params.set('sma', String(smaPeriod));
   params.set('sma_on', smaOn ? '1' : '0');
+  params.set('range_on', rangesOn ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1526,6 +1531,7 @@ function syncSmaUrl() {
   const params = new URLSearchParams(location.search);
   params.set('sma', String(smaPeriod));
   params.set('sma_on', smaOn ? '1' : '0');
+  params.set('range_on', rangesOn ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1540,7 +1546,6 @@ function toggleDisplayPair() {
   updatePairLabels();
   applyPairSeriesOptions();
   rebuildSmaCache();
-  removePositionLine();
 
   if (TICKS.length && curIdx >= 0) {
     seekTo(curIdx);
@@ -1610,6 +1615,8 @@ async function init() {
   const qsSma = Number(qs.get('sma'));
   if (qs.has('sma') && Number.isFinite(qsSma)) smaPeriod = Math.max(2, Math.min(500, Math.round(qsSma)));
   smaOn = qs.has('sma_on') ? qs.get('sma_on') !== '0' : (savedSession?.smaOn ?? true);
+  rangesOn = qs.has('range_on') ? qs.get('range_on') === '1' : (savedSession?.rangesOn === true);
+  document.getElementById('rangeToggle').checked = rangesOn;
   const requestedPair = (qs.get('pair') || savedSession?.displayPair || PAIR).toUpperCase();
   displayPair = requestedPair === INVERSE_PAIR ? INVERSE_PAIR : PAIR;
   updatePairLabels();
@@ -1657,14 +1664,13 @@ async function loadRange() {
   const startEpoch = jstInputToEpoch(startStr);
   const endEpoch = jstInputToEpoch(endStr);
   if (endEpoch <= startEpoch) { setStatus('終了は開始より後にしてください', 'error'); return; }
-  if (!pendingEventContext && !pendingEventMarker && !pendingNormalContext) {
+  if (!pendingEventContext && !pendingNormalContext) {
     pendingNormalContext = { start: startStr, end: endStr };
   }
 
   const visibleDates = listJstDates(startStr, endStr).filter(d => manifest.dates.includes(d));
   if (visibleDates.length === 0) {
     setStatus('この期間のデータがありません（休日・データ範囲外の可能性）', 'error');
-    pendingEventMarker = null;
     pendingEventReplayEpoch = null;
     pendingEventContext = null;
     pendingNormalContext = null;
@@ -1706,7 +1712,6 @@ async function loadRange() {
     warmup.sort((a, b) => a.t - b.t);
     if (merged.length === 0) {
       setStatus('選択期間にティックがありません（時間外の可能性）', 'error');
-      pendingEventMarker = null;
       pendingEventReplayEpoch = null;
       pendingEventContext = null;
       pendingNormalContext = null;
@@ -1714,7 +1719,6 @@ async function loadRange() {
     }
     if (merged.length > HARD_CAP) {
       setStatus(`ティック数が多すぎます（${merged.length.toLocaleString()}件）。期間を狭めてください。`, 'error');
-      pendingEventMarker = null;
       pendingEventReplayEpoch = null;
       pendingEventContext = null;
       pendingNormalContext = null;
@@ -1741,7 +1745,6 @@ async function loadRange() {
     if (requestId !== loadRequestId) return;
     console.error(e);
     setStatus('データ取得中にエラーが発生しました', 'error');
-    pendingEventMarker = null;
     pendingEventReplayEpoch = null;
     pendingEventContext = null;
     pendingNormalContext = null;
@@ -1756,6 +1759,8 @@ async function loadRange() {
 function buildAndShow(ticks, startStr, endStr, warmupTicks) {
   TICKS = ticks;
   N = TICKS.length;
+  rangeWarmup = warmupTicks || [];
+  rangeFrames = null;
   speedBidBars = [];
   lastSpeedMinute = null;
   const firstMinute = Math.floor((TICKS[0].t + JST_OFFSET_MS) / 60000) * 60;
@@ -1826,29 +1831,16 @@ function buildAndShow(ticks, startStr, endStr, warmupTicks) {
       title: `SMA${smaPeriod}`,
       visible: smaOn,
     });
+    rangeLayer = TickReplayRanges.attach(chart, series, toDisplayPrice);
   }
 
   applyPairSeriesOptions();
 
   rebuildSmaCache();
 
-  if (pendingEventMarker) {
-    const dispMs = pendingEventMarker.epoch + JST_OFFSET_MS;
-    const targetSec = Math.floor(dispMs / 60000) * 60;
-    const barT = nearestBarTime(targetSec);
-    activeEventMarker = barT == null ? null : {
-      time: barT, position: 'aboveBar', color: '#f59e0b', shape: 'arrowDown',
-      text: pendingEventMarker.label,
-    };
-    activeEventContext = pendingEventContext ? { ...pendingEventContext } : null;
-    activeNormalContext = null;
-    pendingEventMarker = null;
-    pendingEventContext = null;
-  } else {
-    activeEventMarker = null;
-    activeEventContext = null;
-    activeNormalContext = pendingNormalContext ? { ...pendingNormalContext } : null;
-  }
+  activeEventContext = pendingEventContext ? { ...pendingEventContext } : null;
+  activeNormalContext = !activeEventContext && pendingNormalContext ? { ...pendingNormalContext } : null;
+  pendingEventContext = null;
   pendingNormalContext = null;
 
   playing = false;
@@ -1934,6 +1926,7 @@ function renderStats(i) {
   document.getElementById('progressLabel').textContent = `${(i+1).toLocaleString()} / ${N.toLocaleString()}`;
   document.getElementById('seekBar').value = Math.round((i / (N-1)) * 1000);
   renderReplaySpeed(curBarId);
+  renderReplayRanges(i);
   renderPositionStatus(i);
 }
 
@@ -2256,16 +2249,11 @@ async function loadPublishedScenario() {
   if (scenario.event) {
     document.getElementById('eventTypeSel').value = scenario.event.name;
     populateEventOccurrences(scenario.event.name, scenario.event.jst);
-    pendingEventMarker = {
-      epoch: Number(scenario.event.epoch),
-      label: `${scenario.event.name} ${scenario.event.period || ''}`.trim(),
-    };
     pendingEventContext = { ...scenario.event, start: scenario.start, end: scenario.end };
     pendingNormalContext = null;
   } else {
     document.getElementById('eventTypeSel').value = '';
     populateEventOccurrences('');
-    pendingEventMarker = null;
     pendingEventContext = null;
     pendingNormalContext = { start: scenario.start, end: scenario.end };
   }
@@ -2298,7 +2286,6 @@ document.getElementById('eventLoadBtn').addEventListener('click', () => {
   if (!jstStr || !manifest) return;
   const evEpoch = jstInputToEpoch(jstStr);
   const matched = EVENTS.find(ev => ev.name === name && ev.jst === jstStr);
-  pendingEventMarker = { epoch: evEpoch, label: matched ? `${matched.name} ${matched.period}` : name };
   pendingEventReplayEpoch = evEpoch;
   const startStr = epochToJstInputStr(evEpoch - 30 * 60000);
   const endStr = epochToJstInputStr(evEpoch + 90 * 60000);
@@ -2321,7 +2308,6 @@ document.getElementById('loadBtn').addEventListener('click', () => {
   clearPublishedScenarioSelection();
   document.getElementById('eventTypeSel').value = '';
   populateEventOccurrences('');
-  pendingEventMarker = null;
   pendingEventReplayEpoch = null;
   pendingEventContext = null;
   pendingNormalContext = {
@@ -2338,7 +2324,6 @@ document.getElementById('latestBtn').addEventListener('click', () => {
   document.getElementById('endInput').value = manifest.max + 'T23:59';
   document.getElementById('eventTypeSel').value = '';
   populateEventOccurrences('');
-  pendingEventMarker = null;
   pendingEventReplayEpoch = null;
   pendingEventContext = null;
   pendingNormalContext = {
@@ -2439,6 +2424,13 @@ document.getElementById('seekBar').addEventListener('input', (e) => {
   document.getElementById('playBtn').textContent = '▶ 再生';
   const idx = Math.round((e.target.value / 1000) * (N-1));
   seekTo(idx);
+  saveReplayState(true);
+});
+
+document.getElementById('rangeToggle').addEventListener('change', (e) => {
+  rangesOn = e.target.checked;
+  renderReplayRanges(curIdx, true);
+  syncSmaUrl();
   saveReplayState(true);
 });
 
