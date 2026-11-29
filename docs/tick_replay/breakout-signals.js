@@ -141,7 +141,9 @@ window.TickReplaySignals = (() => {
         const visible = scale.getVisibleRange();
         if (!visible) return;
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width, height } }) => {
-          const spacing = scale.options().barSpacing;
+          const logical = scale.getVisibleLogicalRange();
+          const spacing = logical ? width / Math.max(1, logical.to - logical.from + 1) : scale.options().barSpacing;
+          const compact = spacing < 6;
           const xAt = time => scale.timeToCoordinate(time);
           const yAt = price => series.priceToCoordinate(displayPrice(price));
           function dot(x, y, color) {
@@ -155,7 +157,60 @@ window.TickReplaySignals = (() => {
             ctx.stroke();
           }
 
+          function compactLevels() {
+            const shown = new Set();
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([5, 3]);
+            const first = firstAfter(active.levels, 'time', visible.from - 60);
+            const end = Math.min(until.levels, firstAfter(active.levels, 'time', visible.to));
+            for (let i = end - 1; i >= first && shown.size < 2; i--) {
+              const item = active.levels[i];
+              if (shown.has(item.side)) continue;
+              const x = xAt(item.time), y = yAt(item.level);
+              if (x === null || y === null || x < 0 || x > width || y < 0 || y > height) continue;
+              const left = Math.max(2, x - 48);
+              const right = Math.min(width - 2, Math.max(x + 2, left + 30));
+              if (right <= left) continue;
+              ctx.strokeStyle = item.side === 1 ? '#b76a1f' : '#0f766e';
+              ctx.beginPath();
+              ctx.moveTo(left, y);
+              ctx.lineTo(right, y);
+              ctx.stroke();
+              shown.add(item.side);
+            }
+          }
+
+          function compactStretch() {
+            const first = firstAfter(active.extensions, 'time', visible.from - 60);
+            const end = Math.min(until.extensions, firstAfter(active.extensions, 'time', visible.to));
+            for (let i = end - 1; i >= first; i--) {
+              const item = active.extensions[i];
+              const x = xAt(item.time), y0 = yAt(item.startPrice), y1 = yAt(item.price);
+              if (x === null || y0 === null || y1 === null || x < 0 || x > width ||
+                  Math.max(y0, y1) < 0 || Math.min(y0, y1) > height) continue;
+              const at = Math.max(8, Math.min(width - 7, x - 9));
+              ctx.strokeStyle = '#2563eb';
+              ctx.lineWidth = 2;
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.moveTo(at - 3, y0);
+              ctx.lineTo(at + 3, y0);
+              ctx.moveTo(at, y0);
+              ctx.lineTo(at, y1);
+              ctx.moveTo(at - 3, y1);
+              ctx.lineTo(at + 3, y1);
+              ctx.stroke();
+              return;
+            }
+          }
+
           ctx.save();
+          if (compact) {
+            compactLevels();
+            compactStretch();
+            ctx.restore();
+            return;
+          }
           ctx.lineWidth = 1.25;
           const stretchStart = firstAfter(active.extensions, 'time', visible.from - 60);
           const stretchEnd = Math.min(until.extensions, firstAfter(active.extensions, 'time', visible.to + 10 * 60));
@@ -166,7 +221,7 @@ window.TickReplaySignals = (() => {
             const y0 = yAt(item.startPrice);
             const y1 = yAt(item.price);
             if (finish === null || y0 === null || y1 === null) continue;
-            const left = Math.max(0, (start ?? 0) - spacing / 2);
+            const left = Math.max(0, (start ?? finish) - spacing / 2);
             const right = Math.min(width, finish + spacing / 2);
             if (right <= left || Math.max(y0, y1) < 0 || Math.min(y0, y1) > height) continue;
             ctx.fillStyle = '#2563eb1a';
@@ -186,7 +241,7 @@ window.TickReplaySignals = (() => {
             if (finish === null || y === null || y < 0 || y > height) continue;
             const x0 = xAt(item.first.time);
             const x1 = xAt(item.second.time);
-            const left = Math.max(0, (x0 ?? 0) - spacing / 2);
+            const left = Math.max(0, (x0 ?? finish - 30) - spacing / 2);
             const right = Math.min(width, finish + spacing / 2);
             if (right <= left) continue;
             const color = item.side === 1 ? '#b76a1f' : '#0f766e';
