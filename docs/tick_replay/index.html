@@ -6,7 +6,7 @@
 <title>ティックリプレイ USDJPY</title>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
-<script src="range-overlay.js?v=20261129"></script>
+<script src="breakout-signals.js?v=20261130"></script>
 <style>
 *{box-sizing:border-box}
 body{font-family:"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif;margin:0;background:#eef2f7;color:#1e293b;-webkit-text-size-adjust:100%}
@@ -65,6 +65,11 @@ body.has-tradebar{padding-bottom:90px}
 select,input[type=datetime-local],input[type=number]{padding:10px;border-radius:8px;border:1px solid #cbd5e1;font-size:15px;min-height:44px;background:#fff;color:#1e293b}
 input[type=range]{flex:1;min-width:150px;min-height:32px}
 .indicatorBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 2px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}
+.signalSwatch{width:12px;flex:none;border-top:2px dotted #2563eb}
+.signalSwatch.reversal{border-color:#b76a1f}
+.breakSignalStatus{color:#475569;font-size:12px;margin:5px 0;font-variant-numeric:tabular-nums}
+.breakSignalStatus:not([hidden]){display:flex;flex-wrap:wrap;gap:4px 10px}
+.breakSignalStatus span{white-space:nowrap}
 .indicatorToggle{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:#1e293b;cursor:pointer}
 .indicatorToggle input{width:19px;height:19px;accent-color:#0891b2}
 .smaSwatch{width:26px;height:3px;border-radius:2px;background:#06b6d4;box-shadow:0 0 0 1px rgba(8,145,178,.08)}
@@ -191,9 +196,11 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
         <input type="number" id="smaPeriodInput" min="2" max="500" step="1" value="75" inputmode="numeric" aria-label="SMA期間">
         <span class="axislabel">本</span>
       </label>
-      <label class="indicatorToggle"><input type="checkbox" id="rangeToggle"> レンジを表示</label>
+      <label class="indicatorToggle"><input type="checkbox" id="initialBreakToggle"><span class="signalSwatch" aria-hidden="true"></span>初回の伸び</label>
+      <label class="indicatorToggle"><input type="checkbox" id="breakReversalToggle"><span class="signalSwatch reversal" aria-hidden="true"></span>高値・安値</label>
       <span class="indicatorState" id="smaState">SMA75｜過去75本の終値平均</span>
     </div>
+    <div id="breakSignalStatus" class="breakSignalStatus" hidden></div>
     <section class="replaySpeed" aria-label="USDJPYの上昇・下落速度">
       <div class="replaySpeedHead">
         <strong>USDJPY <span id="replaySpeedBias">データ不足</span></strong>
@@ -353,8 +360,9 @@ let activeNormalContext = null;
 let loadRequestId = 0;
 let autoScaleOn = true;
 let smaOn = true;
-let rangesOn = false;
-let rangeWarmup = [], rangeFrames = null, rangeLayer = null;
+const signalVisibility = { breakout: false, reversal: false };
+const emptyReplaySignals = { levels: [], extensions: [], reversal: [] };
+let signalWarmup = [], replaySignals = null, breakSignalLayer = null;
 let smaPeriod = 75;
 let displayPair = PAIR;
 let SMA_WARMUP_CLOSES = [];
@@ -1072,7 +1080,7 @@ function saveReplayState(force = false) {
     speed: document.getElementById('speedSel').value,
     smaOn,
     smaPeriod,
-    rangesOn,
+    signalVisibility: { ...signalVisibility },
      displayPair,
     priceMargin,
     autoScaleOn,
@@ -1510,10 +1518,36 @@ function refreshSmaDisplay() {
   renderSmaAtCurrentBar(curBarId, toDisplayPrice(c), true);
 }
 
-function renderReplayRanges(index, force = false) {
-  if (!rangeLayer || index < 0) return;
-  if (rangesOn) rangeFrames ??= TickReplayRanges.prepare(rangeWarmup, TICKS);
-  rangeLayer.show(rangesOn ? TickReplayRanges.at(rangeFrames, index) : null, BARS[0].t, force);
+function renderBreakSignals(index) {
+  if (!breakSignalLayer || index < 0) return;
+  if (signalVisibility.breakout || signalVisibility.reversal) {
+    replaySignals ??= TickReplaySignals.prepare(signalWarmup, TICKS);
+  }
+  const latest = breakSignalLayer.show(replaySignals ?? emptyReplaySignals, index, TICKS[index].t, signalVisibility);
+  const captions = [];
+  const signalPrice = price => toDisplayPrice(price).toFixed(displayPair === INVERSE_PAIR ? 5 : 4);
+  if (latest.high) captions.push('高値 ' + signalPrice(latest.high.level));
+  if (latest.low) captions.push('安値 ' + signalPrice(latest.low.level));
+  if (latest.extension) {
+    const start = signalPrice(latest.extension.startPrice);
+    const end = signalPrice(latest.extension.price);
+    captions.push('初回の伸び ' + start + ' → ' + end);
+  }
+  if (latest.reversal) {
+    const direction = latest.reversal.side === 1 ? '買い' : '売り';
+    captions.push('反転 ' + direction + ' ' + fmtTime(latest.reversal.epoch + JST_OFFSET_MS).slice(11));
+  }
+  const status = document.getElementById('breakSignalStatus');
+  const message = captions.join(' | ');
+  if (status.dataset.text !== message) {
+    status.dataset.text = message;
+    status.replaceChildren(...captions.map(text => {
+      const item = document.createElement('span');
+      item.textContent = text;
+      return item;
+    }));
+  }
+  status.hidden = !captions.length;
 }
 
 function syncRangeUrl(startStr, endStr) {
@@ -1522,7 +1556,9 @@ function syncRangeUrl(startStr, endStr) {
   params.set('end', endStr);
   params.set('sma', String(smaPeriod));
   params.set('sma_on', smaOn ? '1' : '0');
-  params.set('range_on', rangesOn ? '1' : '0');
+  params.delete('range_on');
+  params.set('break_on', signalVisibility.breakout ? '1' : '0');
+  params.set('reversal_on', signalVisibility.reversal ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1531,7 +1567,9 @@ function syncSmaUrl() {
   const params = new URLSearchParams(location.search);
   params.set('sma', String(smaPeriod));
   params.set('sma_on', smaOn ? '1' : '0');
-  params.set('range_on', rangesOn ? '1' : '0');
+  params.delete('range_on');
+  params.set('break_on', signalVisibility.breakout ? '1' : '0');
+  params.set('reversal_on', signalVisibility.reversal ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1615,8 +1653,10 @@ async function init() {
   const qsSma = Number(qs.get('sma'));
   if (qs.has('sma') && Number.isFinite(qsSma)) smaPeriod = Math.max(2, Math.min(500, Math.round(qsSma)));
   smaOn = qs.has('sma_on') ? qs.get('sma_on') !== '0' : (savedSession?.smaOn ?? true);
-  rangesOn = qs.has('range_on') ? qs.get('range_on') === '1' : (savedSession?.rangesOn === true);
-  document.getElementById('rangeToggle').checked = rangesOn;
+  signalVisibility.breakout = qs.has('break_on') ? qs.get('break_on') === '1' : savedSession?.signalVisibility?.breakout === true;
+  signalVisibility.reversal = qs.has('reversal_on') ? qs.get('reversal_on') === '1' : savedSession?.signalVisibility?.reversal === true;
+  document.getElementById('initialBreakToggle').checked = signalVisibility.breakout;
+  document.getElementById('breakReversalToggle').checked = signalVisibility.reversal;
   const requestedPair = (qs.get('pair') || savedSession?.displayPair || PAIR).toUpperCase();
   displayPair = requestedPair === INVERSE_PAIR ? INVERSE_PAIR : PAIR;
   updatePairLabels();
@@ -1759,8 +1799,8 @@ async function loadRange() {
 function buildAndShow(ticks, startStr, endStr, warmupTicks) {
   TICKS = ticks;
   N = TICKS.length;
-  rangeWarmup = warmupTicks || [];
-  rangeFrames = null;
+  signalWarmup = warmupTicks || [];
+  replaySignals = null;
   speedBidBars = [];
   lastSpeedMinute = null;
   const firstMinute = Math.floor((TICKS[0].t + JST_OFFSET_MS) / 60000) * 60;
@@ -1831,7 +1871,7 @@ function buildAndShow(ticks, startStr, endStr, warmupTicks) {
       title: `SMA${smaPeriod}`,
       visible: smaOn,
     });
-    rangeLayer = TickReplayRanges.attach(chart, series, toDisplayPrice);
+    breakSignalLayer = TickReplaySignals.attach(chart, series, toDisplayPrice);
   }
 
   applyPairSeriesOptions();
@@ -1926,7 +1966,7 @@ function renderStats(i) {
   document.getElementById('progressLabel').textContent = `${(i+1).toLocaleString()} / ${N.toLocaleString()}`;
   document.getElementById('seekBar').value = Math.round((i / (N-1)) * 1000);
   renderReplaySpeed(curBarId);
-  renderReplayRanges(i);
+  renderBreakSignals(i);
   renderPositionStatus(i);
 }
 
@@ -2427,12 +2467,14 @@ document.getElementById('seekBar').addEventListener('input', (e) => {
   saveReplayState(true);
 });
 
-document.getElementById('rangeToggle').addEventListener('change', (e) => {
-  rangesOn = e.target.checked;
-  renderReplayRanges(curIdx, true);
-  syncSmaUrl();
-  saveReplayState(true);
-});
+for (const [kind, id] of [['breakout', 'initialBreakToggle'], ['reversal', 'breakReversalToggle']]) {
+  document.getElementById(id).addEventListener('change', event => {
+    signalVisibility[kind] = event.target.checked;
+    renderBreakSignals(curIdx);
+    syncSmaUrl();
+    saveReplayState(true);
+  });
+}
 
 document.getElementById('smaToggle').addEventListener('change', (e) => {
   smaOn = e.target.checked;
