@@ -41,6 +41,8 @@ button.small{min-height:32px;padding:4px 12px;font-size:12px}
 #historyTable th{text-align:left;color:#64748b;padding:4px}
 #historyTable td{padding:4px;border-top:1px solid #f1f5f9}
 #historyTable th,#historyTable td{white-space:nowrap}
+.entryFills{font-size:11px;color:#475569;line-height:1.5}
+.entryFills summary{cursor:pointer}
 .historyWrap{overflow-x:auto;max-height:260px;overflow-y:auto}
 .tradeHeading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .tradeHeadingCopy{min-width:0}
@@ -822,7 +824,7 @@ function entryListHtml(run) {
     const amount = Number.isFinite(trade.pnlYen)
       ? `｜${lotText(trade.lot)} Lot｜${signedYen(trade.pnlYen)}`
       : '';
-    return `<li><span class="${sideClass}">${side}</span> ${escapeHtml(fmtTime(Number(trade.entryTime) + JST_OFFSET_MS))} @ ${Number(trade.entryPrice).toFixed(3)} → ${signedPips(Number(trade.pips))}p${amount}</li>`;
+    return `<li><span class="${sideClass}">${side}</span> ${escapeHtml(fmtTime(Number(trade.entryTime) + JST_OFFSET_MS))} @ ${Number(trade.entryPrice).toFixed(3)} → ${signedPips(Number(trade.pips))}p${amount}${entryFillsHtml(trade)}</li>`;
   }).join('');
   return `<div class="entryList"><h3>${escapeHtml(runDisplayName(run))}のエントリーポイント</h3><ol>${items || '<li>取引なし</li>'}</ol></div>`;
 }
@@ -874,6 +876,7 @@ function practiceTrades() {
     exitPrice: Number(trade.exitPrice),
     pips: Number(trade.pips),
     ...(Number.isFinite(trade.lot) ? { lot: trade.lot, pnlYen: trade.pnlYen } : {}),
+    ...(trade.entries ? { entries: trade.entries } : {}),
   }));
 }
 
@@ -1108,9 +1111,8 @@ function restoreReplayState(state, startStr, endStr) {
   const savedPosition = state.position;
   if (savedPosition && (savedPosition.dir === 'buy' || savedPosition.dir === 'sell') &&
       Number.isFinite(savedPosition.entryPrice) && Number.isFinite(savedPosition.entryTime) &&
-      savedPosition.entryTime <= currentReplayEpoch()) {
+       savedPosition.entryTime >= TICKS[0].t && (savedPosition.entries?.at(-1)?.entryTime ?? savedPosition.entryTime) <= TICKS.at(-1).t) {
     position = { ...savedPosition };
-    addPositionLine(position.dir, position.entryPrice);
   }
   updateTradeButtons();
   renderPositionStatus(curIdx);
@@ -1137,6 +1139,25 @@ function visibleTrades() {
     .filter(trade => trade.entryTime >= from && trade.exitTime <= to);
 }
 
+function appendEntryMarkers(markers, trade, from, to, color, prefix) {
+  const entries = trade.entries || [trade];
+  for (const [index, fill] of entries.entries()) {
+    const epoch = Number(fill.entryTime);
+    if (epoch < from || epoch > to) continue;
+    const time = nearestBarTime(Math.floor((epoch + JST_OFFSET_MS) / 60000) * 60);
+    if (time == null) continue;
+    const buy = trade.dir === 'buy';
+    const number = trade.entries ? ` ${index + 1}/2` : '';
+    markers.push({
+      time,
+      position: buy ? 'belowBar' : 'aboveBar',
+      color: color || (buy ? '#16a34a' : '#dc2626'),
+      shape: buy ? 'arrowUp' : 'arrowDown',
+      text: `${prefix}${buy ? 'BUY' : 'SELL'}${number} ${formatDisplayPrice(toDisplayPrice(Number(fill.entryPrice)))}`,
+    });
+  }
+}
+
 function appendTradeMarkers(markers, trades, options = {}) {
   const color = options.color || null;
   const prefix = options.prefix ? `${options.prefix} ` : '';
@@ -1146,21 +1167,10 @@ function appendTradeMarkers(markers, trades, options = {}) {
     const entryEpoch = Number(trade.entryTime);
     const exitEpoch = Number(trade.exitTime);
     if (exitEpoch < from || entryEpoch > to) continue;
-    const entryTime = entryEpoch >= from && entryEpoch <= to
-      ? nearestBarTime(Math.floor((entryEpoch + JST_OFFSET_MS) / 60000) * 60)
-      : null;
     const exitTime = exitEpoch >= from && exitEpoch <= to
       ? nearestBarTime(Math.floor((exitEpoch + JST_OFFSET_MS) / 60000) * 60)
       : null;
-    if (entryTime != null) {
-      markers.push({
-        time: entryTime,
-        position: trade.dir === 'buy' ? 'belowBar' : 'aboveBar',
-        color: color || (trade.dir === 'buy' ? '#16a34a' : '#dc2626'),
-        shape: trade.dir === 'buy' ? 'arrowUp' : 'arrowDown',
-        text: `${prefix}${trade.dir === 'buy' ? 'BUY' : 'SELL'} ${formatDisplayPrice(toDisplayPrice(Number(trade.entryPrice)))}`,
-      });
-    }
+    appendEntryMarkers(markers, trade, from, to, color, prefix);
     if (exitTime != null) {
       markers.push({
         time: exitTime,
@@ -1190,25 +1200,21 @@ function refreshChartMarkers(forceCurrentHistory = false) {
       appendTradeMarkers(markers, runB.trades, { color: runB.source === 'dmm_actual' ? '#f59e0b' : '#0891b2', prefix: runDisplayName(runB) });
     }
   }
-  if (position && position.entryTime >= TICKS[0].t && position.entryTime <= currentReplayEpoch()) {
-    const entryTime = nearestBarTime(Math.floor((position.entryTime + JST_OFFSET_MS) / 60000) * 60);
-    if (entryTime != null) markers.push({
-      time: entryTime,
-      position: position.dir === 'buy' ? 'belowBar' : 'aboveBar',
-      color: position.dir === 'buy' ? '#16a34a' : '#dc2626',
-      shape: position.dir === 'buy' ? 'arrowUp' : 'arrowDown',
-      text: `${position.dir === 'buy' ? 'BUY' : 'SELL'} 保有中 ${formatDisplayPrice(toDisplayPrice(position.entryPrice))}`,
-    });
-  }
+  if (position) appendEntryMarkers(markers, position, TICKS[0].t, currentReplayEpoch(), null, '保有 ');
   markers.sort((a, b) => a.time - b.time);
   series.setMarkers(markers);
 }
 
 function updateTradeButtons() {
-  const blocked = !!position || !validOrderLot();
-  document.getElementById('barBuyBtn').disabled = blocked;
-  document.getElementById('barSellBtn').disabled = blocked;
-  document.getElementById('barCloseBtn').disabled = !position;
+  const buy = document.getElementById('barBuyBtn');
+  const sell = document.getElementById('barSellBtn');
+  const close = document.getElementById('barCloseBtn');
+  buy.disabled = !canEnter('buy');
+  sell.disabled = !canEnter('sell');
+  buy.textContent = position?.dir === 'buy' && !position.entries ? 'BUY 追加' : 'BUY';
+  sell.textContent = position?.dir === 'sell' && !position.entries ? 'SELL 追加' : 'SELL';
+  close.disabled = !canClosePosition();
+  close.textContent = position?.entries ? '一括決済' : '決済';
 }
 
 function addPositionLine(dir, entryPrice) {
@@ -1219,7 +1225,7 @@ function addPositionLine(dir, entryPrice) {
     lineWidth: 2,
     lineStyle: LightweightCharts.LineStyle.Dashed,
     axisLabelVisible: true,
-    title: dir === 'buy' ? 'BUY' : 'SELL',
+    title: position?.entries ? '平均価格' : dir === 'buy' ? 'BUY' : 'SELL',
   });
 }
 
@@ -1234,19 +1240,40 @@ function validOrderLot() {
   return tradeLotInput.validity.valid && Number.isSafeInteger(Math.round(tradeLotInput.valueAsNumber * 100));
 }
 
+function canClosePosition() {
+  return !!position && curIdx >= 0 && currentReplayEpoch() >= (position.entries?.at(-1)?.entryTime ?? position.entryTime);
+}
+
+function canEnter(dir) {
+  if (curIdx < 0 || !validOrderLot()) return false;
+  if (!position) return true;
+  const totalLot = position.lot + tradeLotInput.valueAsNumber;
+  return position.dir === dir && !position.entries && canClosePosition() && Number.isSafeInteger(Math.round(totalLot * 100));
+}
+
 function quotePosition(tick) {
   const buy = position.dir === 'buy';
   const exitPrice = buy ? tick.b : tick.a;
   const move = buy ? exitPrice - position.entryPrice : position.entryPrice - exitPrice;
-  const pnlYen = Number.isFinite(position.lot) ? Number((move * position.lot * USD_PER_LOT).toFixed(2)) : null;
+  const deltaLots = (position.entries || [position]).reduce((sum, entry) =>
+    sum + (buy ? exitPrice - entry.entryPrice : entry.entryPrice - exitPrice) * entry.lot, 0);
+  const pnlYen = Number.isFinite(position.lot) ? Number((deltaLots * USD_PER_LOT).toFixed(2)) : null;
   return { exitPrice, pips: move * 100, pnlYen };
 }
 
 function openPosition(dir) {
-  if (position || curIdx < 0 || !validOrderLot()) return;
+  if (!canEnter(dir)) return;
   const tk = TICKS[curIdx];
-  position = { dir, entryPrice: dir === 'buy' ? tk.a : tk.b, entryTime: tk.t, lot: tradeLotInput.valueAsNumber };
-  addPositionLine(position.dir, position.entryPrice);
+  const fill = { entryPrice: dir === 'buy' ? tk.a : tk.b, entryTime: tk.t, lot: tradeLotInput.valueAsNumber };
+  if (position) {
+    const first = { entryPrice: position.entryPrice, entryTime: position.entryTime, lot: position.lot };
+    const lot = Number((first.lot + fill.lot).toFixed(2));
+    const entryPrice = (first.entryPrice * first.lot + fill.entryPrice * fill.lot) / lot;
+    position = { ...position, lot, entryPrice, entries: [first, fill] };
+  } else {
+    position = { dir, ...fill };
+  }
+  removePositionLine();
   updateTradeButtons();
   renderPositionStatus(curIdx);
   refreshChartMarkers();
@@ -1254,7 +1281,7 @@ function openPosition(dir) {
 }
 
 function closePosition() {
-  if (!position || curIdx < 0) return;
+  if (!canClosePosition()) return;
   const tk = TICKS[curIdx];
   tradeHistory.push({
     ...position,
@@ -1286,12 +1313,20 @@ function renderPositionStatus(i) {
   const pnlEl = document.getElementById('posPnl');
   const barStatusEl = document.getElementById('barStatus');
   const barPnlEl = document.getElementById('barPnl');
-  if (!position) {
-    statusEl.textContent = 'ポジションなし';
+  const ready = canClosePosition();
+  if (ready !== !!positionLine) {
+    if (ready) addPositionLine(position.dir, position.entryPrice);
+    else removePositionLine();
+    updateTradeButtons();
+    refreshChartMarkers();
+  }
+  if (!ready) {
+    const label = position ? 'エントリー時刻より前' : 'ポジションなし';
+    statusEl.textContent = label;
     entryEl.textContent = '-';
     pnlEl.textContent = '-';
     pnlEl.className = 'value';
-    barStatusEl.textContent = 'ポジションなし';
+    barStatusEl.textContent = label;
     barPnlEl.textContent = '-';
     barPnlEl.className = 'pnl';
     return;
@@ -1301,7 +1336,7 @@ function renderPositionStatus(i) {
   const displayEntry = formatDisplayPrice(toDisplayPrice(position.entryPrice));
   statusEl.textContent = `${dir} 保有中${lot === '—' ? '' : ` · ${lot} Lot`}`;
   entryEl.textContent = `${displayEntry} (${fmtTime(position.entryTime + JST_OFFSET_MS)})`;
-  barStatusEl.textContent = `${dir}${lot === '—' ? '' : ` ${lot} Lot`} @ ${displayEntry}`;
+  barStatusEl.textContent = `${dir}${lot === '—' ? '' : ` ${lot} Lot`} @ ${displayEntry}${position.entries ? ' · 2回' : ''}`;
   if (i != null && i >= 0) {
     const { pips, pnlYen } = quotePosition(TICKS[i]);
     const pipsText = `${signedPips(pips)} pips`;
@@ -1337,7 +1372,7 @@ function renderHistory() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${fmtTime(t.exitTime + JST_OFFSET_MS)}</td>` +
       `<td>${t.dir === 'buy' ? 'BUY' : 'SELL'}</td>` +
-      `<td>${t.entryPrice.toFixed(3)}</td>` +
+      `<td>${t.entryPrice.toFixed(3)}${entryFillsHtml(t)}</td>` +
       `<td>${t.exitPrice.toFixed(3)}</td>` +
       `<td class="${t.pips >= 0 ? 'pnl-pos' : 'pnl-neg'}">${signedPips(t.pips)}</td>` +
       `<td>${lotText(t.lot)}</td><td class="${yenClass(t.pnlYen)}">${signedYen(t.pnlYen)}</td>`;
@@ -1509,8 +1544,6 @@ function toggleDisplayPair() {
 
   if (TICKS.length && curIdx >= 0) {
     seekTo(curIdx);
-    if (position) addPositionLine(position.dir, position.entryPrice);
-    renderPositionStatus(curIdx);
   }
   if (visibleRange) {
     try { chart.timeScale().setVisibleLogicalRange(visibleRange); } catch (e) {}
@@ -1921,6 +1954,7 @@ function seekTo(targetIdx) {
   renderSmaAtCurrentBar(targetBar, toDisplayPrice(c), true);
   curIdx = targetIdx;
   simMs = TICKS[targetIdx].t - TICKS[0].t;
+  updateTradeButtons();
   renderStats(targetIdx);
   refreshChartMarkers();
   chart.timeScale().fitContent();
@@ -1976,6 +2010,13 @@ function signedYen(value) {
 
 function lotText(value) {
   return Number.isFinite(value) ? lotAndYenFormat.format(value) : '—';
+}
+
+function entryFillsHtml(trade) {
+  if (!Array.isArray(trade.entries) || trade.entries.length !== 2) return '';
+  const rows = trade.entries.map((fill, index) =>
+    `<div>${index + 1}. ${escapeHtml(fmtTime(fill.entryTime + JST_OFFSET_MS).slice(11))} @ ${Number(fill.entryPrice).toFixed(3)} · ${lotText(fill.lot)} Lot</div>`);
+  return `<details class="entryFills"><summary>分割明細</summary>${rows.join('')}</details>`;
 }
 
 function yenClass(value) {
@@ -2042,7 +2083,7 @@ function reportTradeRows(trades) {
       <td>${index + 1}</td>
       <td><span class="side ${trade.dir}">${trade.dir === 'buy' ? 'BUY' : 'SELL'}</span></td>
       <td>${escapeHtml(fmtTime(trade.entryTime + JST_OFFSET_MS))}</td>
-      <td>${Number(trade.entryPrice).toFixed(3)}</td>
+      <td>${Number(trade.entryPrice).toFixed(3)}${entryFillsHtml(trade)}</td>
       <td>${escapeHtml(fmtTime(trade.exitTime + JST_OFFSET_MS))}</td>
       <td>${Number(trade.exitPrice).toFixed(3)}</td>
       <td>${Math.floor(durationSec / 60)}分${durationSec % 60}秒</td>
@@ -2074,7 +2115,7 @@ async function exportAnalysisReport() {
     const summary = summarizeTrades(trades);
     const currentTick = TICKS[Math.max(0, Math.min(curIdx, TICKS.length - 1))];
     let openPosition = null;
-    if (position) {
+    if (canClosePosition()) {
       const quote = quotePosition(currentTick);
       openPosition = {
         direction: position.dir,
@@ -2084,6 +2125,7 @@ async function exportAnalysisReport() {
         unrealized_pips: quote.pips,
         lot: position.lot ?? null,
         unrealized_yen: quote.pnlYen,
+        ...(position.entries ? { entries: position.entries } : {}),
       };
     }
     const data = {
@@ -2113,6 +2155,7 @@ async function exportAnalysisReport() {
         pips: trade.pips,
         lot: trade.lot ?? null,
         pnl_yen: trade.pnlYen ?? null,
+        ...(trade.entries ? { entries: trade.entries } : {}),
       })),
     };
     const json = JSON.stringify(data, null, 2);
