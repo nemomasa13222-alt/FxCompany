@@ -122,7 +122,7 @@ const ENDPOINT_KEY='usdjpyLiveFeedEndpoint';
 const DEFAULT_ENDPOINT='https://usdjpy-live-feed.nemomasa01222.workers.dev';
 const params=new URLSearchParams(location.search);
 const REPLAY_VIEW_KEYS=['start','end','pair','sma','sma_on'];
-let displayPair=params.get('pair')===INVERSE_PAIR?INVERSE_PAIR:PAIR;
+let displayPair=PAIR;
 let bars=[], latest=null, socket=null, reconnectTimer=null, heartbeatTimer=null;
 let smaOn=params.get('sma_on')!=='0', smaPeriod=Math.max(2,Math.min(500,Math.round(Number(params.get('sma'))||20)));
 let signalContext=null, signalDisplayKey=null, connectedEndpoint='', connectRequest=0;
