@@ -126,6 +126,7 @@ let displayPair=params.get('pair')===INVERSE_PAIR?INVERSE_PAIR:PAIR;
 let bars=[], latest=null, socket=null, reconnectTimer=null, heartbeatTimer=null;
 let smaOn=params.get('sma_on')!=='0', smaPeriod=Math.max(2,Math.min(500,Math.round(Number(params.get('sma'))||20)));
 let signalContext=null, signalDisplayKey=null, connectedEndpoint='', connectRequest=0;
+let historyRefreshDelay=15_000, nextHistoryRefresh=0, historyRefreshPending=false;
 
 const chart=LightweightCharts.createChart(document.getElementById('chart'),{
   layout:{background:{color:'#ffffff'},textColor:'#334155'},
@@ -255,16 +256,33 @@ function updateStats(){
   fresh.textContent=isFresh&&socket?.readyState===WebSocket.OPEN?'LIVE':age<60_000?`${Math.max(0,Math.floor(age/1000))}秒前`:'停止';
   fresh.className='value '+(isFresh&&socket?.readyState===WebSocket.OPEN?'fresh':'stale');
 }
-function mergeSnapshot(payload){
+function mergeSnapshot(payload, preserveView=false){
   const incoming=Array.isArray(payload.bars)?[...payload.bars]:[];if(payload.current_bar)incoming.push(payload.current_bar);
-  const map=new Map(bars.map(bar=>[bar.time,bar]));for(const bar of incoming)if(Number.isFinite(Number(bar.time)))map.set(Number(bar.time),{time:Number(bar.time),open:Number(bar.open),high:Number(bar.high),low:Number(bar.low),close:Number(bar.close)});
-  bars=Array.from(map.values()).sort((a,b)=>a.time-b.time).slice(-1800);latest=payload.latest||null;
-  signalContext=null;signalDisplayKey=null;renderAll(true);
+  const map=new Map(bars.map(bar=>[bar.time,bar]));
+  const formingMinute=latest?Math.floor(latest.ts/60000)*60:Infinity;
+  let changed=!preserveView;
+  for(const bar of incoming){
+    const [time,open,high,low,close]=[bar?.time,bar?.open,bar?.high,bar?.low,bar?.close].map(Number);
+    if(![time,open,high,low,close].every(Number.isFinite))continue;
+    const previous=map.get(time);
+    // Keep WebSocket updates made while the snapshot was in flight.
+    if(preserveView&&previous&&(time>=formingMinute||bar===payload.current_bar))continue;
+    if(previous&&previous.open===open&&previous.high===high&&previous.low===low&&previous.close===close)continue;
+    map.set(time,{time,open,high,low,close});
+    changed=true;
+  }
+  if(!changed)return;
+  const visibleRange=preserveView?chart.timeScale().getVisibleRange():null;
+  bars=Array.from(map.values()).sort((a,b)=>a.time-b.time).slice(-1800);
+  if(!preserveView)latest=payload.latest||null;
+  signalContext=null;signalDisplayKey=null;renderAll(!preserveView);
+  if(visibleRange)requestAnimationFrame(()=>chart.timeScale().setVisibleRange(visibleRange));
 }
 function ingestTick(tick){
   const quote={pair:PAIR,ts:Number(tick.ts),bid:Number(tick.bid),ask:Number(tick.ask)};
   if(![quote.ts,quote.bid,quote.ask].every(Number.isFinite)||quote.ts<=0||quote.bid<=0||quote.ask<quote.bid
       ||(latest&&quote.ts<latest.ts)||bars.at(-1)?.time>Math.floor(quote.ts/60000)*60)return;
+  if(latest&&Math.floor(quote.ts/60000)-Math.floor(latest.ts/60000)>1)resetHistoryRefresh();
   latest=quote;
   const minute=Math.floor(latest.ts/60000)*60;let bar=bars.length?bars[bars.length-1]:null;
   if(!bar||bar.time!==minute){bar={time:minute,open:latest.bid,high:latest.bid,low:latest.bid,close:latest.bid};bars.push(bar);if(bars.length>1800)bars.shift();}
@@ -272,12 +290,36 @@ function ingestTick(tick){
   candles.update(displayBar(bar));updateSma();updateStats();
 }
 async function fetchSnapshot(endpoint){
-  const response=await fetch(`${endpoint}/snapshot?pair=${PAIR}`,{cache:'no-store'});if(!response.ok)throw new Error(`snapshot HTTP ${response.status}`);return response.json();
+  const response=await fetch(`${endpoint}/snapshot?pair=${PAIR}`,{cache:'no-store',signal:AbortSignal.timeout?.(10_000)});if(!response.ok)throw new Error(`snapshot HTTP ${response.status}`);return response.json();
+}
+function resetHistoryRefresh(){
+  historyRefreshDelay=15_000;
+  nextHistoryRefresh=0;
+}
+async function refreshMissingHistory(){
+  const now=Date.now();
+  if(historyRefreshPending||document.hidden||now<nextHistoryRefresh||
+      socket?.readyState!==WebSocket.OPEN||tickAge()>=10_000)return;
+  const cutoff=Math.floor(latest.ts/60000)*60-720*60;
+  if(!bars.some((bar,index)=>index>0&&bar.time>=cutoff&&bar.time-bars[index-1].time>60))return;
+  const request=connectRequest;
+  nextHistoryRefresh=now+historyRefreshDelay;
+  historyRefreshDelay=Math.min(historyRefreshDelay*2,300_000);
+  historyRefreshPending=true;
+  try{
+    const snapshot=await fetchSnapshot(connectedEndpoint);
+    if(request===connectRequest&&socket?.readyState===WebSocket.OPEN)mergeSnapshot(snapshot,true);
+  }catch{
+    // Leave the live stream and its chart active if a history refresh fails.
+  }finally{
+    historyRefreshPending=false;
+  }
 }
 function closeSocket(){if(reconnectTimer)clearTimeout(reconnectTimer);reconnectTimer=null;if(heartbeatTimer)clearInterval(heartbeatTimer);heartbeatTimer=null;if(socket){socket.onclose=null;socket.close();socket=null}}
 async function connect(){
   const endpoint=baseEndpoint();const localTest=/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(endpoint);if(!/^https:\/\//i.test(endpoint)&&!localTest){showMessage('https:// で始まる配信URLを入力してください。','error');return}
   const request=++connectRequest;
+  resetHistoryRefresh();
   localStorage.setItem(ENDPOINT_KEY,endpoint);closeSocket();setConnection('','接続中');showMessage('直近データを取得しています…');
   if(connectedEndpoint!==endpoint){
     connectedEndpoint=endpoint;bars=[];latest=null;signalContext=null;signalDisplayKey=null;renderAll();
@@ -309,7 +351,12 @@ document.getElementById('smaPeriod').addEventListener('change',event=>{smaPeriod
 document.getElementById('windowSelect').addEventListener('change',followLatest);document.getElementById('followBtn').addEventListener('click',followLatest);
 new ResizeObserver(entries=>{for(const entry of entries)chart.applyOptions({width:entry.contentRect.width})}).observe(document.getElementById('chart'));
 setInterval(updateStats,1000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&baseEndpoint()&&(!socket||socket.readyState>1))connect()});
+setInterval(refreshMissingHistory,15_000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible'||!baseEndpoint())return;
+  if(!socket||socket.readyState>1)connect();
+  else refreshMissingHistory();
+});
 const saved=params.get('feed')||localStorage.getItem(ENDPOINT_KEY)||DEFAULT_ENDPOINT;
 const replayParams=new URLSearchParams([...params].filter(([key])=>REPLAY_VIEW_KEYS.includes(key)));
 document.getElementById('replayBackLink').href=replayParams.size?`./?${replayParams}`:'./';
