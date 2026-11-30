@@ -6,6 +6,8 @@
 <title>リアルタイム USDJPY</title>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
+<script src="manual-price-lines.js?v=20261130"></script>
+<link rel="stylesheet" href="manual-price-lines.css?v=20261130">
 <style>
 *{box-sizing:border-box}
 body{font-family:"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif;margin:0;background:#eef2f7;color:#1e293b;-webkit-text-size-adjust:100%}
@@ -17,7 +19,7 @@ h1{font-size:18px;margin:0 0 4px}.sub{color:#64748b;font-size:13px;margin-bottom
 input[type=url],input[type=number],select{padding:10px;border-radius:8px;border:1px solid #cbd5e1;font-size:15px;min-height:44px;background:#fff;color:#1e293b}input[type=url]{flex:1;min-width:280px}
 button,.buttonLink{display:inline-flex;align-items:center;justify-content:center;background:#2563eb;color:#fff;border:none;border-radius:8px;padding:10px 18px;font-size:15px;cursor:pointer;min-height:44px;text-decoration:none;touch-action:manipulation}button:hover,.buttonLink:hover{background:#1d4ed8}.secondary{background:#64748b}.secondary:hover{background:#475569}
 .msg{font-size:13px;margin-top:10px;color:#64748b}.msg.error{color:#dc2626}.msg.warn{color:#d97706}
-#chart{width:100%;height:560px;touch-action:pan-y}.chartWrap{position:relative}.pairToggle{position:absolute;top:10px;left:10px;z-index:20;min-height:36px;padding:7px 13px;border:1px solid rgba(255,255,255,.75);background:#0f172a;color:#fff;font-size:13px;font-weight:700;box-shadow:0 2px 8px rgba(15,23,42,.24)}.pairToggle:hover{background:#1e293b}.pairToggle.jpyusd{background:#0f766e}.pairToggle.jpyusd:hover{background:#115e59}
+#chart{width:100%;height:560px;touch-action:pan-y}.chartWrap{position:relative}.pairToggle{min-height:36px;padding:7px 13px;border:1px solid rgba(255,255,255,.75);background:#0f172a;color:#fff;font-size:13px;font-weight:700;box-shadow:0 2px 8px rgba(15,23,42,.24)}.pairToggle:hover{background:#1e293b}.pairToggle.jpyusd{background:#0f766e}.pairToggle.jpyusd:hover{background:#115e59}
 .indicatorBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 2px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}.indicatorToggle{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:#1e293b;cursor:pointer}.indicatorToggle input{width:19px;height:19px;accent-color:#0891b2}.smaSwatch{width:26px;height:3px;border-radius:2px;background:#06b6d4}.periodControl{display:inline-flex;align-items:center;gap:7px}.periodControl input{width:86px;text-align:center}.indicatorState{margin-left:auto;color:#64748b;font-size:12px}
 .stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}.stat{flex:1 1 130px;background:#f1f5f9;border-radius:8px;padding:10px;text-align:center}.stat .label{font-size:11px;color:#64748b}.stat .value{font-size:17px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}.fresh{color:#15803d}.stale{color:#d97706}
 .footnote{font-size:12px;line-height:1.65;color:#64748b;margin:0}.backlink{font-size:13px;color:#2563eb;text-decoration:none}.backlink:hover{text-decoration:underline}
@@ -82,8 +84,16 @@ button,.buttonLink{display:inline-flex;align-items:center;justify-content:center
     </div>
     <div class="chartWrap">
       <div id="chart"></div>
-      <button id="pairToggle" class="pairToggle" type="button">表示: USDJPY</button>
+      <div class="chartTools">
+        <button id="pairToggle" class="pairToggle" type="button">表示: USDJPY</button>
+        <button id="manualLineBtn" class="manualLineBtn" type="button" title="横ラインを追加" aria-label="横ラインを追加" aria-pressed="false">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 16h18M16 4v8m-4-4h8"/>
+          </svg>
+        </button>
+      </div>
     </div>
+    <p class="manualLineHint" id="manualLineHint" role="status" hidden>チャートをタップして価格を指定</p>
     <div class="controls">
       <label for="windowSelect">表示範囲</label>
       <select id="windowSelect">
@@ -127,6 +137,9 @@ const chart=LightweightCharts.createChart(document.getElementById('chart'),{
 });
 const candles=chart.addCandlestickSeries({upColor:'#26a69a',downColor:'#ef5350',borderUpColor:'#26a69a',borderDownColor:'#ef5350',wickUpColor:'#26a69a',wickDownColor:'#ef5350',priceLineVisible:true,lastValueVisible:true,priceFormat:{type:'price',precision:3,minMove:.001}});
 const sma=chart.addLineSeries({color:'#06b6d4',lineWidth:2,priceLineVisible:false,lastValueVisible:true,title:'SMA20',priceFormat:{type:'price',precision:3,minMove:.001}});
+const manualLineControls=TickReplayPriceLines.attach(chart,candles,{
+  storageKey:'tickReplayManualLevels_'+PAIR,convertPrice:displayPrice,formatPrice,
+});
 
 function baseEndpoint(){return document.getElementById('feedUrl').value.trim().replace(/\/+$/,'')}
 function showMessage(text,type=''){const el=document.getElementById('message');el.textContent=text;el.className='msg'+(type?' '+type:'')}
@@ -288,7 +301,9 @@ function scheduleReconnect(){if(reconnectTimer||!baseEndpoint())return;reconnect
 
 document.getElementById('connectBtn').addEventListener('click',connect);
 function updatePairToggle(){const button=document.getElementById('pairToggle');button.textContent=`表示: ${displayPair}`;button.classList.toggle('jpyusd',displayPair===INVERSE_PAIR)}
-document.getElementById('pairToggle').addEventListener('click',()=>{displayPair=displayPair===PAIR?INVERSE_PAIR:PAIR;updatePairToggle();renderAll(false)});
+document.getElementById('pairToggle').addEventListener('click',()=>{
+  displayPair=displayPair===PAIR?INVERSE_PAIR:PAIR;updatePairToggle();renderAll(false);manualLineControls.refresh();
+});
 document.getElementById('smaToggle').addEventListener('change',event=>{smaOn=event.target.checked;updateSma()});
 document.getElementById('smaPeriod').addEventListener('change',event=>{smaPeriod=Math.max(2,Math.min(500,Math.round(Number(event.target.value)||20)));event.target.value=smaPeriod;updateSma()});
 document.getElementById('windowSelect').addEventListener('change',followLatest);document.getElementById('followBtn').addEventListener('click',followLatest);

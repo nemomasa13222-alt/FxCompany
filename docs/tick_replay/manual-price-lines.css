@@ -1,0 +1,11 @@
+.chartTools{position:absolute;top:10px;left:10px;z-index:20;display:flex;align-items:center;gap:6px}
+.chartTools .manualLineBtn{display:grid;place-items:center;width:44px;min-height:40px;padding:0;border:1px solid #ddd6fe;background:#fff;color:#6d28d9}
+.chartTools .manualLineBtn:hover{background:#f5f3ff}
+.chartTools .manualLineBtn[aria-pressed=true]{background:#6d28d9;color:#fff}
+.manualLineHint{margin:6px 0 0;color:#5b21b6;font-size:13px}
+#chart.placingManualLine canvas{cursor:crosshair!important}
+#chart.draggingManualLine canvas{cursor:ns-resize!important}
+#chart canvas{-webkit-touch-callout:none}
+.manualLineMenu{position:absolute;z-index:25;border:1px solid #ddd6fe;border-radius:17px;background:#fff;box-shadow:0 3px 14px #312e8133}
+.manualLineMenu button{min-width:72px;min-height:44px;padding:6px 14px;border-radius:16px;background:transparent;color:#b42332;font-size:14px;font-weight:600}
+.manualLineMenu button:hover{background:#fff1f2}
