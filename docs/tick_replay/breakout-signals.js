@@ -11,7 +11,7 @@ window.TickReplaySignals = (() => {
     let completed = [], bar = null, day = null, previousMid = null;
     let pivots = [], waiting = [], recentBreakouts = [], watching = [];
 
-    function confirmPivots(epoch, index) {
+    function confirmPivots(epoch) {
       if (completed.length !== 3) return;
       const [before, pivot, after] = completed;
       if (after.minute - before.minute !== 2) return;
@@ -26,31 +26,24 @@ window.TickReplaySignals = (() => {
             (edge - edgeAfter) * side < -eps ||
             (edge - reaction) * side < 2 * pip - eps) continue;
 
-        let level = null, reference = null;
+        let level = null;
         for (const other of pivots) {
           if (other.side !== side || pivot.minute - other.minute < 3 || Math.abs(other.edge - edge) > pip + eps) continue;
           const farther = side === 1 ? Math.max(edge, other.edge) : Math.min(edge, other.edge);
-          if (level === null || (farther - level) * side >= 0) {
-            level = farther;
-            reference = other;
-          }
+          if (level === null || (farther - level) * side >= 0) level = farther;
         }
         pivots.push({ side, edge, minute: pivot.minute });
         if (level !== null && epoch <= confirmed + 20 * minuteMs && (previousMid - level) * side <= eps) {
           waiting.push({ side, level, confirmed, expires: confirmed + 20 * minuteMs });
-          if (index >= 0) {
-            signals.levels.push({ index, time: Math.floor((epoch + jst) / minuteMs) * 60, day, side, level,
-              first: { time: reference.minute * 60, price: reference.edge },
-              second: { time: pivot.minute * 60, price: edge } });
-          }
         }
       }
     }
 
-    function record(kind, index, tick, side, mid, level, origin) {
-      if (index < 0) return;
-      signals[kind].push({ index, epoch: tick.t, time: Math.floor((tick.t + jst) / minuteMs) * 60,
-        day, side, price: mid, level, origin });
+    function recordReversal(index, tick, side, mid, setup) {
+      const reversal = { index, epoch: tick.t, time: Math.floor((tick.t + jst) / minuteMs) * 60,
+        day, side, price: mid, level: setup.level, origin: setup.origin };
+      setup.extension.reversal = reversal;
+      if (index >= 0) signals.reversal.push(reversal);
     }
 
     function read(tick, index) {
@@ -67,7 +60,7 @@ window.TickReplaySignals = (() => {
         } else {
           completed.push(bar);
           if (completed.length > 3) completed.shift();
-          confirmPivots(tick.t, index);
+          confirmPivots(tick.t);
         }
         day = tradeDay;
         bar = { minute, high: mid, low: mid };
@@ -101,14 +94,16 @@ window.TickReplaySignals = (() => {
           if (tick.t - origin > 10 * minuteMs) return false;
           if (moved >= 5 * pip - eps) {
             setup.pushed = tick.t;
-            if (index >= 0) signals.extensions.push({ index, time: minute * 60, epoch: tick.t,
-              startTime: setup.startTime, startPrice: setup.startPrice, price: mid, side, day, origin, level });
+            setup.extension = { index, time: minute * 60, epoch: tick.t,
+              startTime: setup.startTime, startPrice: setup.startPrice, price: mid, side, day, origin, level };
+            signals.levels.push(setup.extension);
+            if (index >= 0) signals.extensions.push(setup.extension);
           }
           return true;
         }
         if (tick.t - setup.pushed > 20 * minuteMs) return false;
         if (tick.t > setup.pushed && moved <= -pip + eps) {
-          record('reversal', index, tick, -side, mid, level, origin);
+          recordReversal(index, tick, -side, mid, setup);
           return false;
         }
         return true;
@@ -132,12 +127,12 @@ window.TickReplaySignals = (() => {
 
   function attach(chart, series, displayPrice) {
     const scale = chart.timeScale();
-    let active = { levels: [], extensions: [], reversal: [] };
-    let until = { levels: 0, extensions: 0, reversal: 0 };
+    let high, low;
+    let extensions = [], extensionEnd = 0;
     let requestUpdate = () => {};
     const paint = {
       draw(target) {
-        if (!until.levels && !until.extensions) return;
+        if (!high && !low && !extensionEnd) return;
         const visible = scale.getVisibleRange();
         if (!visible) return;
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width, height } }) => {
@@ -157,15 +152,11 @@ window.TickReplaySignals = (() => {
             ctx.stroke();
           }
 
-          function compactLevels() {
-            const shown = new Set();
+          function drawLevels() {
             ctx.lineWidth = 1.8;
             ctx.setLineDash([5, 3]);
-            const first = firstAfter(active.levels, 'time', visible.from - 60);
-            const end = Math.min(until.levels, firstAfter(active.levels, 'time', visible.to));
-            for (let i = end - 1; i >= first && shown.size < 2; i--) {
-              const item = active.levels[i];
-              if (shown.has(item.side)) continue;
+            for (const item of [high, low]) {
+              if (!item) continue;
               const x = xAt(item.time), y = yAt(item.level);
               if (x === null || y === null || x < 0 || x > width || y < 0 || y > height) continue;
               const left = Math.max(2, x - 48);
@@ -176,15 +167,14 @@ window.TickReplaySignals = (() => {
               ctx.moveTo(left, y);
               ctx.lineTo(right, y);
               ctx.stroke();
-              shown.add(item.side);
             }
           }
 
           function compactStretch() {
-            const first = firstAfter(active.extensions, 'time', visible.from - 60);
-            const end = Math.min(until.extensions, firstAfter(active.extensions, 'time', visible.to));
+            const first = firstAfter(extensions, 'time', visible.from - 60);
+            const end = Math.min(extensionEnd, firstAfter(extensions, 'time', visible.to));
             for (let i = end - 1; i >= first; i--) {
-              const item = active.extensions[i];
+              const item = extensions[i];
               const x = xAt(item.time), y0 = yAt(item.startPrice), y1 = yAt(item.price);
               if (x === null || y0 === null || y1 === null || x < 0 || x > width ||
                   Math.max(y0, y1) < 0 || Math.min(y0, y1) > height) continue;
@@ -205,17 +195,17 @@ window.TickReplaySignals = (() => {
           }
 
           ctx.save();
+          drawLevels();
           if (compact) {
-            compactLevels();
             compactStretch();
             ctx.restore();
             return;
           }
           ctx.lineWidth = 1.25;
-          const stretchStart = firstAfter(active.extensions, 'time', visible.from - 60);
-          const stretchEnd = Math.min(until.extensions, firstAfter(active.extensions, 'time', visible.to + 10 * 60));
+          const stretchStart = firstAfter(extensions, 'time', visible.from - 60);
+          const stretchEnd = Math.min(extensionEnd, firstAfter(extensions, 'time', visible.to + 10 * 60));
           for (let i = stretchStart; i < stretchEnd; i++) {
-            const item = active.extensions[i];
+            const item = extensions[i];
             const finish = xAt(item.time);
             const start = xAt(item.startTime);
             const y0 = yAt(item.startPrice);
@@ -232,28 +222,6 @@ window.TickReplaySignals = (() => {
             dot(start, y0, '#2563eb');
             dot(finish, y1, '#2563eb');
           }
-          const levelStart = firstAfter(active.levels, 'time', visible.from - 60);
-          const levelEnd = Math.min(until.levels, firstAfter(active.levels, 'time', visible.to + 33 * 60));
-          for (let i = levelStart; i < levelEnd; i++) {
-            const item = active.levels[i];
-            const finish = xAt(item.time);
-            const y = yAt(item.level);
-            if (finish === null || y === null || y < 0 || y > height) continue;
-            const x0 = xAt(item.first.time);
-            const x1 = xAt(item.second.time);
-            const left = Math.max(0, (x0 ?? finish - 30) - spacing / 2);
-            const right = Math.min(width, finish + spacing / 2);
-            if (right <= left) continue;
-            const color = item.side === 1 ? '#b76a1f' : '#0f766e';
-            ctx.strokeStyle = color;
-            ctx.setLineDash([4, 3]);
-            ctx.beginPath();
-            ctx.moveTo(left, y);
-            ctx.lineTo(right, y);
-            ctx.stroke();
-            dot(x0, yAt(item.first.price), color);
-            dot(x1, yAt(item.second.price), color);
-          }
           ctx.restore();
         });
       },
@@ -265,28 +233,27 @@ window.TickReplaySignals = (() => {
     });
     return {
       show(next, index, epoch, enabled) {
-        const ends = {
-          levels: enabled.reversal ? firstAfter(next.levels, 'index', index) : 0,
-          extensions: enabled.breakout ? firstAfter(next.extensions, 'index', index) : 0,
-          reversal: enabled.reversal ? firstAfter(next.reversal, 'index', index) : 0,
-        };
-        if (active !== next || until.levels !== ends.levels || until.extensions !== ends.extensions || until.reversal !== ends.reversal) {
-          active = next;
-          until = ends;
+        const day = Math.floor(((epoch + jst) / minuteMs - 360) / 1440);
+        const levelEnd = enabled.reversal ? firstAfter(next.levels, 'index', index) : 0;
+        const nextExtensionEnd = enabled.breakout ? firstAfter(next.extensions, 'index', index) : 0;
+        let nextHigh, nextLow;
+        for (let i = levelEnd - 1; i >= 0 && (!nextHigh || !nextLow); i--) {
+          const level = next.levels[i];
+          if (level.day !== day) break;
+          if (level.side === 1) nextHigh ??= level;
+          else nextLow ??= level;
+        }
+        if (high !== nextHigh || low !== nextLow || extensions !== next.extensions || extensionEnd !== nextExtensionEnd) {
+          high = nextHigh;
+          low = nextLow;
+          extensions = next.extensions;
+          extensionEnd = nextExtensionEnd;
           requestUpdate();
         }
-        const day = Math.floor(((epoch + jst) / minuteMs - 360) / 1440);
-        let high, low;
-        for (let i = until.levels - 1; i >= 0 && (!high || !low); i--) {
-          const level = active.levels[i];
-          if (level.day !== day) break;
-          if (level.side === 1) high ??= level;
-          else low ??= level;
-        }
-        const extension = active.extensions[until.extensions - 1];
-        const reversal = active.reversal[until.reversal - 1];
-        return { high, low, extension: extension?.day === day ? extension : null,
-          reversal: reversal?.day === day ? reversal : null };
+        const extension = extensions[extensionEnd - 1];
+        const entered = item => item?.reversal && item.reversal.index <= index;
+        return { high, low, highReversed: entered(high), lowReversed: entered(low),
+          extension: extension?.day === day ? extension : null };
       },
     };
   }

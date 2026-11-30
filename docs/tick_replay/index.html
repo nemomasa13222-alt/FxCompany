@@ -6,7 +6,7 @@
 <title>ティックリプレイ USDJPY</title>
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
-<script src="breakout-signals.js?v=20261130-2"></script>
+<script src="breakout-signals.js?v=20261130-3"></script>
 <style>
 *{box-sizing:border-box}
 body{font-family:"Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif;margin:0;background:#eef2f7;color:#1e293b;-webkit-text-size-adjust:100%}
@@ -1526,16 +1526,12 @@ function renderBreakSignals(index) {
   const latest = breakSignalLayer.show(replaySignals ?? emptyReplaySignals, index, TICKS[index].t, signalVisibility);
   const captions = [];
   const signalPrice = price => toDisplayPrice(price).toFixed(displayPair === INVERSE_PAIR ? 5 : 4);
-  if (latest.high) captions.push('高値 ' + signalPrice(latest.high.level));
-  if (latest.low) captions.push('安値 ' + signalPrice(latest.low.level));
+  if (latest.high) captions.push('高値 ' + signalPrice(latest.high.level) + (latest.highReversed ? '（反転成立・売り）' : ''));
+  if (latest.low) captions.push('安値 ' + signalPrice(latest.low.level) + (latest.lowReversed ? '（反転成立・買い）' : ''));
   if (latest.extension) {
     const start = signalPrice(latest.extension.startPrice);
     const end = signalPrice(latest.extension.price);
     captions.push('初回の伸び ' + start + ' → ' + end);
-  }
-  if (latest.reversal) {
-    const direction = latest.reversal.side === 1 ? '買い' : '売り';
-    captions.push('反転 ' + direction + ' ' + fmtTime(latest.reversal.epoch + JST_OFFSET_MS).slice(11));
   }
   const status = document.getElementById('breakSignalStatus');
   const message = captions.join(' | ');
