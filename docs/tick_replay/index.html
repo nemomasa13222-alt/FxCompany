@@ -7,6 +7,7 @@
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
 <script src="breakout-signals.js?v=20261130-3"></script>
+<script src="impulse-stop-signals.js?v=20270101-1"></script>
 <script src="manual-price-lines.js?v=20261130"></script>
 <link rel="stylesheet" href="manual-price-lines.css?v=20261130">
 <style>
@@ -72,6 +73,8 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
 .breakSignalStatus{color:#475569;font-size:12px;margin:5px 0;font-variant-numeric:tabular-nums}
 .breakSignalStatus:not([hidden]){display:flex;flex-wrap:wrap;gap:4px 10px}
 .breakSignalStatus span{white-space:nowrap}
+.impulseStatus{margin:7px 0;padding:9px 11px;border:1px solid #c4b5fd;border-radius:8px;background:#f5f3ff;color:#4c1d95;font-size:13px;font-weight:600;line-height:1.5}
+.impulseStatus small{display:block;color:#6b7280;font-size:11px;font-weight:400}
 .indicatorToggle{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:#1e293b;cursor:pointer}
 .indicatorToggle input{width:19px;height:19px;accent-color:#0891b2}
 .smaSwatch{width:26px;height:3px;border-radius:2px;background:#06b6d4;box-shadow:0 0 0 1px rgba(8,145,178,.08)}
@@ -200,9 +203,11 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
       </label>
       <label class="indicatorToggle"><input type="checkbox" id="initialBreakToggle"><span class="signalSwatch" aria-hidden="true"></span>初回の伸び</label>
       <label class="indicatorToggle"><input type="checkbox" id="breakReversalToggle"><span class="signalSwatch reversal" aria-hidden="true"></span>高値・安値</label>
+      <label class="indicatorToggle"><input type="checkbox" id="impulseStopToggle" checked><span class="signalSwatch" style="border-color:#7c3aed" aria-hidden="true"></span>5分10pips</label>
       <span class="indicatorState" id="smaState">SMA75｜過去75本の終値平均</span>
     </div>
     <div id="breakSignalStatus" class="breakSignalStatus" hidden></div>
+    <div id="impulseStopStatus" class="impulseStatus" role="status" aria-live="polite" hidden></div>
     <section class="replaySpeed" aria-label="USDJPYの上昇・下落速度">
       <div class="replaySpeedHead">
         <strong>USDJPY <span id="replaySpeedBias">データ不足</span></strong>
@@ -370,9 +375,10 @@ let activeNormalContext = null;
 let loadRequestId = 0;
 let autoScaleOn = true;
 let smaOn = true;
-const signalVisibility = { breakout: false, reversal: false };
+const signalVisibility = { breakout: false, reversal: false, impulseStop: true };
 const emptyReplaySignals = { levels: [], extensions: [], reversal: [] };
 let signalWarmup = [], replaySignals = null, breakSignalLayer = null;
+let impulseStopEvents = null, impulseStopLines = [], impulseStopRenderKey = '';
 let smaPeriod = 75;
 let displayPair = PAIR;
 let SMA_WARMUP_CLOSES = [];
@@ -1558,6 +1564,45 @@ function renderBreakSignals(index) {
   status.hidden = !captions.length;
 }
 
+function clearImpulseStopLines() {
+  for (const line of impulseStopLines) { try { series.removePriceLine(line); } catch (e) {} }
+  impulseStopLines = [];
+}
+
+function renderImpulseStops(index) {
+  const box = document.getElementById('impulseStopStatus');
+  if (!series || index < 0 || !signalVisibility.impulseStop) {
+    clearImpulseStopLines(); impulseStopRenderKey = ''; box.hidden = true; return;
+  }
+  impulseStopEvents ??= TickReplayImpulseStops.prepare(signalWarmup, TICKS);
+  const snap = TickReplayImpulseStops.at(impulseStopEvents, index);
+  const key = `${snap?.index ?? 'none'}:${displayPair}`;
+  if (key === impulseStopRenderKey) return;
+  impulseStopRenderKey = key;
+  clearImpulseStopLines();
+  for (const item of snap?.active || []) {
+    impulseStopLines.push(series.createPriceLine({
+      price: toDisplayPrice(item.stop), color: item.leg === 1 ? '#7c3aed' : '#db2777',
+      lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true, title: `仮${item.leg} 損切`,
+    }));
+  }
+  const s = snap?.status;
+  let text = '5分10 pips以上の値動きを監視中';
+  if (s) {
+    const when = fmtTime(s.time + JST_OFFSET_MS).slice(11, 19);
+    const virtual = s.side === 1 ? '買い' : '売り';
+    if (s.kind === 'impulse') text = `${when}　5分で${s.move >= 0 ? '+' : ''}${s.move.toFixed(1)} pips　｜　5SMA反対抜けを待機`;
+    else if (s.kind === 'virtual') text = `${when}　仮${s.leg} ${virtual}　｜　損切ライン ${formatDisplayPrice(toDisplayPrice(s.stop))}`;
+    else if (s.kind === 'invalid') text = `${when}　仮${s.leg} ${virtual}は条件未成立のため見送り`;
+    else if (s.kind === 'stop') text = `${when}　仮${s.leg} ${virtual}の損切り到達　｜　${s.side === 1 ? '売り' : '買い'}方向を監視`;
+    else if (s.kind === 'target') text = `${when}　仮${s.leg} ${virtual}が仮利確条件に到達　｜　反転エントリー対象外`;
+  }
+  const title = document.createElement('div'); title.textContent = text;
+  const note = document.createElement('small'); note.textContent = '5分足確定後に判定・内部SMA5使用。指標前後の除外は未適用。';
+  box.replaceChildren(title, note); box.hidden = false;
+}
+
 function syncRangeUrl(startStr, endStr) {
   const params = new URLSearchParams(location.search);
   params.set('start', startStr);
@@ -1567,6 +1612,7 @@ function syncRangeUrl(startStr, endStr) {
   params.delete('range_on');
   params.set('break_on', signalVisibility.breakout ? '1' : '0');
   params.set('reversal_on', signalVisibility.reversal ? '1' : '0');
+  params.set('impulse_on', signalVisibility.impulseStop ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1578,6 +1624,7 @@ function syncSmaUrl() {
   params.delete('range_on');
   params.set('break_on', signalVisibility.breakout ? '1' : '0');
   params.set('reversal_on', signalVisibility.reversal ? '1' : '0');
+  params.set('impulse_on', signalVisibility.impulseStop ? '1' : '0');
   params.set('pair', displayPair);
   history.replaceState(null, '', '?' + params.toString());
 }
@@ -1663,8 +1710,10 @@ async function init() {
   smaOn = qs.has('sma_on') ? qs.get('sma_on') !== '0' : (savedSession?.smaOn ?? true);
   signalVisibility.breakout = qs.has('break_on') ? qs.get('break_on') === '1' : savedSession?.signalVisibility?.breakout === true;
   signalVisibility.reversal = qs.has('reversal_on') ? qs.get('reversal_on') === '1' : savedSession?.signalVisibility?.reversal === true;
+  signalVisibility.impulseStop = qs.has('impulse_on') ? qs.get('impulse_on') !== '0' : savedSession?.signalVisibility?.impulseStop !== false;
   document.getElementById('initialBreakToggle').checked = signalVisibility.breakout;
   document.getElementById('breakReversalToggle').checked = signalVisibility.reversal;
+  document.getElementById('impulseStopToggle').checked = signalVisibility.impulseStop;
   const requestedPair = (qs.get('pair') || savedSession?.displayPair || PAIR).toUpperCase();
   displayPair = requestedPair === INVERSE_PAIR ? INVERSE_PAIR : PAIR;
   updatePairLabels();
@@ -1809,6 +1858,9 @@ function buildAndShow(ticks, startStr, endStr, warmupTicks) {
   N = TICKS.length;
   signalWarmup = warmupTicks || [];
   replaySignals = null;
+  impulseStopEvents = null;
+  impulseStopRenderKey = '';
+  if (series) clearImpulseStopLines();
   speedBidBars = [];
   lastSpeedMinute = null;
   const firstMinute = Math.floor((TICKS[0].t + JST_OFFSET_MS) / 60000) * 60;
@@ -1978,6 +2030,7 @@ function renderStats(i) {
   document.getElementById('seekBar').value = Math.round((i / (N-1)) * 1000);
   renderReplaySpeed(curBarId);
   renderBreakSignals(i);
+  renderImpulseStops(i);
   renderPositionStatus(i);
 }
 
@@ -2486,6 +2539,13 @@ for (const [kind, id] of [['breakout', 'initialBreakToggle'], ['reversal', 'brea
     saveReplayState(true);
   });
 }
+
+document.getElementById('impulseStopToggle').addEventListener('change', event => {
+  signalVisibility.impulseStop = event.target.checked;
+  renderImpulseStops(curIdx);
+  syncSmaUrl();
+  saveReplayState(true);
+});
 
 document.getElementById('smaToggle').addEventListener('change', (e) => {
   smaOn = e.target.checked;
