@@ -64,6 +64,7 @@ button.export:hover{background:#115e59}
 .tradeBarInfo{flex:0 0 auto;min-width:90px;font-size:12px;color:#64748b;line-height:1.3}
 .tradeBarInfo .pnl{font-size:16px;font-weight:700;margin-top:2px}
 .tradeBarInner button{flex:1;padding:12px 10px;font-size:14px;min-height:46px}
+.mobileReplayDock{display:none}
 body.has-tradebar{padding-bottom:90px}
 select,input[type=datetime-local],input[type=number]{padding:10px;border-radius:8px;border:1px solid #cbd5e1;font-size:15px;min-height:44px;background:#fff;color:#1e293b}
 input[type=range]{flex:1;min-width:150px;min-height:32px}
@@ -160,10 +161,16 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
   .tradeBarInfo{grid-column:2/-1;min-width:0;text-align:right;font-size:11px}
   .tradeBarInfo .pnl{font-size:13px}
   .tradeBarInner button{padding:10px 4px;font-size:13px;min-height:42px}
+  .mobileReplayDock{display:block;max-width:1100px;margin:0 auto;padding:7px 10px 0}
+  .mobileReplayControls{display:grid;grid-template-columns:minmax(0,1fr) 84px 86px;gap:6px;align-items:center}
+  .mobileReplayControls button,.mobileReplayControls select{width:100%;min-height:40px;padding:6px 5px;font-size:13px;order:initial}
+  .mobileReplayControls select{flex:none;background:#fff}
+  .mobileImpulseStatus{margin-top:5px;padding:5px 8px;border:1px solid #c4b5fd;border-radius:7px;background:#f5f3ff;color:#4c1d95;font-size:12px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+  .mobileImpulseStatus[hidden]{display:none}
   .tradeHeading{align-items:stretch;flex-direction:column}
   #exportReportBtn{width:100%}
   .practiceHead{flex-direction:column}.practiceName{grid-template-columns:1fr}.compareSelectors{grid-template-columns:1fr}.entryLists{grid-template-columns:1fr}.archivePicker{grid-template-columns:1fr}
-  body.has-tradebar{padding-bottom:calc(123px + env(safe-area-inset-bottom))}
+  body.has-tradebar{padding-bottom:calc(210px + env(safe-area-inset-bottom))}
 }
 </style>
 </head>
@@ -336,6 +343,14 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
 </div>
 
 <div class="tradeBar" id="tradeBar">
+  <div class="mobileReplayDock" aria-label="再生とシグナル">
+    <div class="mobileReplayControls">
+      <button id="mobilePlayBtn" type="button">▶ 再生</button>
+      <select id="mobileSpeedSel" aria-label="再生速度"></select>
+      <button id="mobileResetBtn" class="secondary" type="button">最初から</button>
+    </div>
+    <div id="mobileImpulseStopStatus" class="mobileImpulseStatus" hidden></div>
+  </div>
   <div class="tradeBarInner">
     <label class="tradeLot" for="tradeLot">Lot <input id="tradeLot" type="number" value="1" min="0.01" step="0.01" inputmode="decimal" required title="次の注文数量。1Lot＝10,000 USD"></label>
     <div class="tradeBarInfo">
@@ -1571,8 +1586,9 @@ function clearImpulseStopLines() {
 
 function renderImpulseStops(index) {
   const box = document.getElementById('impulseStopStatus');
+  const mobileBox = document.getElementById('mobileImpulseStopStatus');
   if (!series || index < 0 || !signalVisibility.impulseStop) {
-    clearImpulseStopLines(); impulseStopRenderKey = ''; box.hidden = true; return;
+    clearImpulseStopLines(); impulseStopRenderKey = ''; box.hidden = true; mobileBox.hidden = true; return;
   }
   impulseStopEvents ??= TickReplayImpulseStops.prepare(signalWarmup, TICKS);
   const snap = TickReplayImpulseStops.at(impulseStopEvents, index);
@@ -1599,8 +1615,9 @@ function renderImpulseStops(index) {
     else if (s.kind === 'target') text = `${when}　仮${s.leg} ${virtual}が仮利確条件に到達　｜　反転エントリー対象外`;
   }
   const title = document.createElement('div'); title.textContent = text;
-  const note = document.createElement('small'); note.textContent = '5分足確定後に判定・内部SMA5使用。指標前後の除外は未適用。';
+  const note = document.createElement('small'); note.textContent = '1分足5本の確定後に判定・内部SMA5使用。指標前後の除外は未適用。';
   box.replaceChildren(title, note); box.hidden = false;
+  mobileBox.textContent = text; mobileBox.hidden = false;
 }
 
 function syncRangeUrl(startStr, endStr) {
@@ -2031,6 +2048,7 @@ function renderStats(i) {
   renderReplaySpeed(curBarId);
   renderBreakSignals(i);
   renderImpulseStops(i);
+  syncMobileReplayControls();
   renderPositionStatus(i);
 }
 
@@ -2589,7 +2607,25 @@ document.getElementById('scaleLockBtn').addEventListener('click', () => {
   saveReplayState(true);
 });
 
-document.getElementById('speedSel').addEventListener('change', () => saveReplayState(true));
+const mobilePlayBtn = document.getElementById('mobilePlayBtn');
+const mobileSpeedSel = document.getElementById('mobileSpeedSel');
+const replayPlayBtn = document.getElementById('playBtn');
+const replaySpeedSel = document.getElementById('speedSel');
+mobileSpeedSel.replaceChildren(...Array.from(replaySpeedSel.options, option => option.cloneNode(true)));
+function syncMobileReplayControls() {
+  if (mobilePlayBtn.textContent !== replayPlayBtn.textContent) mobilePlayBtn.textContent = replayPlayBtn.textContent;
+  if (mobilePlayBtn.disabled !== replayPlayBtn.disabled) mobilePlayBtn.disabled = replayPlayBtn.disabled;
+  if (mobileSpeedSel.value !== replaySpeedSel.value) mobileSpeedSel.value = replaySpeedSel.value;
+}
+new MutationObserver(syncMobileReplayControls).observe(replayPlayBtn, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+mobilePlayBtn.addEventListener('click', () => replayPlayBtn.click());
+document.getElementById('mobileResetBtn').addEventListener('click', () => document.getElementById('resetBtn').click());
+mobileSpeedSel.addEventListener('change', () => {
+  replaySpeedSel.value = mobileSpeedSel.value;
+  replaySpeedSel.dispatchEvent(new Event('change', { bubbles: true }));
+});
+replaySpeedSel.addEventListener('change', () => { syncMobileReplayControls(); saveReplayState(true); });
+syncMobileReplayControls();
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
