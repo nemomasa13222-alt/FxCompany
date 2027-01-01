@@ -7,7 +7,7 @@
 <script src="vendor/lightweight-charts.standalone.production.js"></script>
 <script src="live-signal.js?v=20261126"></script>
 <script src="breakout-signals.js?v=20261130-3"></script>
-<script src="impulse-stop-signals.js?v=20270101-1"></script>
+<script src="impulse-stop-signals.js?v=20270101-2"></script>
 <script src="manual-price-lines.js?v=20261130"></script>
 <link rel="stylesheet" href="manual-price-lines.css?v=20261130">
 <style>
@@ -402,6 +402,14 @@ const signalVisibility = { breakout: false, reversal: false, impulseStop: true }
 const emptyReplaySignals = { levels: [], extensions: [], reversal: [] };
 let signalWarmup = [], replaySignals = null, breakSignalLayer = null;
 let impulseStopEvents = null, impulseStopLines = [], impulseStopRenderKey = '';
+let impulseTargetSeenKey = '', impulseTargetUntil = 0, impulseTargetTimer = null;
+let impulseAudio = null;
+function unlockImpulseAudio() {
+  try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; impulseAudio ||= new AC(); if (impulseAudio.state === 'suspended') impulseAudio.resume().catch(() => {}); } catch (_) {}
+}
+function playImpulseSound(delay = 0) {
+  try { if (!impulseAudio || impulseAudio.state !== 'running') return; const now = impulseAudio.currentTime + delay, osc = impulseAudio.createOscillator(), gain = impulseAudio.createGain(); osc.type = 'sine'; osc.frequency.value = 880; gain.gain.setValueAtTime(0.0001, now); gain.gain.exponentialRampToValueAtTime(0.12, now + 0.015); gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22); osc.connect(gain); gain.connect(impulseAudio.destination); osc.start(now); osc.stop(now + 0.23); } catch (_) {}
+}
 let smaPeriod = 75;
 let displayPair = PAIR;
 let SMA_WARMUP_CLOSES = [];
@@ -1603,7 +1611,14 @@ function renderImpulseStops(index) {
   }
   impulseStopEvents ??= TickReplayImpulseStops.prepare(signalWarmup, TICKS);
   const snap = TickReplayImpulseStops.at(impulseStopEvents, index);
-  const key = `${snap?.index ?? 'none'}:${displayPair}`;
+  const statusKey = `${snap?.index ?? 'none'}`;
+  if (snap?.status?.kind === 'target' && impulseTargetSeenKey !== statusKey) {
+    impulseTargetSeenKey = statusKey; impulseTargetUntil = performance.now() + 3500;
+    clearTimeout(impulseTargetTimer);
+    impulseTargetTimer = setTimeout(() => { const current = curIdx >= 0 && impulseStopEvents ? TickReplayImpulseStops.at(impulseStopEvents, curIdx) : null; if (signalVisibility.impulseStop && current?.index === snap.index && current?.status?.kind === 'target') { playImpulseSound(); impulseStopRenderKey = ''; renderImpulseStops(curIdx); } }, 3500);
+  }
+  const targetExpired = snap?.status?.kind === 'target' && performance.now() >= impulseTargetUntil;
+  const key = `${statusKey}:${displayPair}:${targetExpired}`;
   if (key === impulseStopRenderKey) return;
   impulseStopRenderKey = key;
   clearImpulseStopLines();
@@ -1614,19 +1629,26 @@ function renderImpulseStops(index) {
       axisLabelVisible: true, title: `仮${item.leg} 損切`,
     }));
   }
-  const s = snap?.status;
+  let s = snap?.status;
+  if (targetExpired) {
+    const active = snap?.active?.at(-1);
+    if (active) s = { kind: 'virtual', ...active };
+    else if (snap?.episode && snap.episode.signalCount < 2 && TICKS[index].t < snap.episode.until) s = { kind: 'waiting' };
+    else s = null;
+  }
   let text = '5分10 pips以上の値動きを監視中';
   if (s) {
-    const when = fmtTime(s.time + JST_OFFSET_MS).slice(11, 19);
+    const when = s.time == null ? '' : fmtTime(s.time + JST_OFFSET_MS).slice(11, 19);
     const virtual = s.side === 1 ? '買い' : '売り';
-    if (s.kind === 'impulse') text = `${when}　5分で${s.move >= 0 ? '+' : ''}${s.move.toFixed(1)} pips　｜　5SMA反対抜けを待機`;
+    if (s.kind === 'waiting') text = '5SMA反対抜けを待機中';
+    else if (s.kind === 'impulse') text = `${when}　5分で${s.move >= 0 ? '+' : ''}${s.move.toFixed(1)} pips　｜　5SMA反対抜けを待機`;
     else if (s.kind === 'virtual') text = `${when}　仮${s.leg} ${virtual}　｜　損切ライン ${formatDisplayPrice(toDisplayPrice(s.stop))}`;
     else if (s.kind === 'invalid') text = `${when}　仮${s.leg} ${virtual}は条件未成立のため見送り`;
     else if (s.kind === 'stop') text = `${when}　仮${s.leg} ${virtual}の損切り到達　｜　${s.side === 1 ? '売り' : '買い'}方向を監視`;
     else if (s.kind === 'target') text = `${when}　仮${s.leg} ${virtual}が仮利確条件に到達　｜　反転エントリー対象外`;
   }
   const title = document.createElement('div'); title.textContent = text;
-  const note = document.createElement('small'); note.textContent = '1分足5本の確定後に判定・内部SMA5使用。指標前後の除外は未適用。';
+  const note = document.createElement('small'); note.textContent = '直近5分のティックで10 pipsを判定・5SMAは1分足確定で判定。指標前後の除外は未適用。';
   box.replaceChildren(title, note); box.hidden = false;
   mobileBox.textContent = text; mobileBox.hidden = false;
 }
@@ -2088,6 +2110,7 @@ function seekTo(targetIdx) {
 
 function step() {
   if (!playing) return;
+  const oldSignalIndex = curIdx;
   const now = performance.now();
   const realDelta = lastFrameTs === null ? 0 : (now - lastFrameTs);
   lastFrameTs = now;
@@ -2108,6 +2131,10 @@ function step() {
   }
 
   if (curIdx >= 0) {
+    if (signalVisibility.impulseStop && impulseStopEvents) {
+      const changes = impulseStopEvents.filter(e => e.index > oldSignalIndex && e.index <= curIdx);
+      changes.forEach((event, n) => playImpulseSound(n * 0.26));
+    }
     renderStats(curIdx);
     saveReplayState();
   }
@@ -2477,6 +2504,7 @@ document.getElementById('copyUrlBtn').addEventListener('click', async () => {
 });
 
 document.getElementById('playBtn').addEventListener('click', () => {
+  unlockImpulseAudio();
   playing = !playing;
   document.getElementById('playBtn').textContent = playing ? '⏸ 一時停止' : '▶ 再生';
   if (playing) { lastFrameTs = null; requestAnimationFrame(step); }
