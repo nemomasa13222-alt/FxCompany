@@ -8,10 +8,11 @@
     const events = [], bars = [];
     let bar = null, episode = null, lastTrigger = -Infinity, priorImpulse = false;
     let active = [], status = null;
+    const lows = [], highs = []; let lowHead = 0, highHead = 0;
     const start = ticks.length ? Math.floor(ticks[0].t / minuteMs) * minuteMs - 135 * minuteMs : Infinity;
     const snapshot = index => {
       if (index < 0) return;
-      events.push({ index, status: status && { ...status }, active: active.map(x => ({ ...x })) });
+      events.push({ index, status: status && { ...status }, active: active.map(x => ({ ...x })), episode: episode && { ...episode } });
     };
     function targetBefore(startIndex, signalIndex, side) {
       for (let k = signalIndex - 2; k >= startIndex && k >= 1; k--) {
@@ -37,19 +38,7 @@
         if (bar) {
           bars.push(bar);
           const s = bars.length - 1, consecutive = minute === bar.minute + 1;
-          if (!consecutive) { episode = null; active = []; priorImpulse = false; status = null; changed = true; }
-          if (consecutive && s >= 4 && bars[s].minute - bars[s - 4].minute === 4) {
-            const move = (bars[s].close - bars[s - 4].open) * 100;
-            const impulse = Math.abs(move) >= 10 - eps;
-            if (impulse && !priorImpulse && (bar.minute + 1) * minuteMs >= lastTrigger + 120 * minuteMs) {
-              lastTrigger = (bar.minute + 1) * minuteMs;
-              episode = { start: s - 4, triggerBar: s, until: lastTrigger + 120 * minuteMs,
-                direction: move > 0 ? 1 : -1, signalCount: 0 };
-              status = { kind: 'impulse', direction: episode.direction, move, time: tick.t };
-              changed = true;
-            }
-            priorImpulse = impulse;
-          } else priorImpulse = false;
+          if (!consecutive) { episode = null; active = []; priorImpulse = false; status = null; lows.length = highs.length = 0; lowHead = highHead = 0; changed = true; }
           if (consecutive && episode && s > episode.triggerBar && bars[s].minute * minuteMs < episode.until && episode.signalCount < 2 && s >= 5 && bars[s].minute - bars[s - 5].minute === 5) {
             const sma = bars.slice(s - 4, s + 1).reduce((v, x) => v + x.close, 0) / 5;
             const previousSma = bars.slice(s - 5, s).reduce((v, x) => v + x.close, 0) / 5;
@@ -76,6 +65,30 @@
       } else {
         bar.high = Math.max(bar.high, mid); bar.low = Math.min(bar.low, mid); bar.close = mid;
       }
+      // Detect the first 10-pip move within a rolling five-minute tick window.
+      const cutoff = tick.t - 5 * minuteMs;
+      while (lowHead < lows.length && lows[lowHead].t < cutoff) lowHead++;
+      while (highHead < highs.length && highs[highHead].t < cutoff) highHead++;
+      if (lowHead && lowHead * 2 > lows.length) { lows.splice(0, lowHead); lowHead = 0; }
+      if (highHead && highHead * 2 > highs.length) { highs.splice(0, highHead); highHead = 0; }
+      const up = lowHead < lows.length ? (mid - lows[lowHead].price) / pip : 0;
+      const down = highHead < highs.length ? (highs[highHead].price - mid) / pip : 0;
+      const impulse = up >= 10 - eps || down >= 10 - eps;
+      if (impulse && !priorImpulse && tick.t >= lastTrigger + 120 * minuteMs) {
+        const direction = up >= 10 - eps ? 1 : -1;
+        const reference = direction === 1 ? lows[lowHead] : highs[highHead];
+        let startIndex = bars.findIndex(x => x.minute >= Math.floor(reference.t / minuteMs));
+        if (startIndex < 0) startIndex = bars.length;
+        lastTrigger = tick.t;
+        episode = { start: startIndex, triggerBar: bars.length, until: tick.t + 120 * minuteMs,
+          direction, signalCount: 0 };
+        status = { kind: 'impulse', direction, move: direction === 1 ? up : -down, time: tick.t };
+        changed = true;
+      }
+      priorImpulse = impulse;
+      while (lows.length > lowHead && lows[lows.length - 1].price >= mid) lows.pop();
+      while (highs.length > highHead && highs[highs.length - 1].price <= mid) highs.pop();
+      lows.push({ t: tick.t, price: mid }); highs.push({ t: tick.t, price: mid });
       const kept = [];
       for (const setup of active) {
         const stopHit = (mid - setup.side * halfSpread - setup.stop) * setup.side <= eps;
