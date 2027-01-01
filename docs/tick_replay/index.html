@@ -57,16 +57,23 @@ button.export:hover{background:#115e59}
 .liveButton:hover{background:#115e59}
 .tradeBar{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:#fff;box-shadow:0 -2px 10px rgba(0,0,0,.12);display:none}
 .tradeBar.show{display:block}
-.tradeBarInner{max-width:1100px;margin:0 auto;padding:10px 20px calc(10px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:10px}
+.tradeBarInner{max-width:1100px;margin:0 auto;padding:8px 20px calc(10px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(100px,1.1fr);align-items:center;gap:10px}
 .tradeLot{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600}
 .tradeLot #tradeLot{width:76px;padding:6px;text-align:center;font-size:16px;font-variant-numeric:tabular-nums}
 .tradeLot #tradeLot:invalid{border-color:#dc2626}
-.tradeBarInfo{flex:0 0 auto;min-width:90px;font-size:12px;color:#64748b;line-height:1.3}
+.tradeBarInfo{grid-column:4;min-width:0;text-align:left;overflow-wrap:anywhere;font-size:12px;color:#64748b;line-height:1.3}
 .tradeBarInfo .pnl{font-size:16px;font-weight:700;margin-top:2px}
 .tradeBarInner button{flex:1;padding:12px 10px;font-size:14px;min-height:46px}
-.mobileReplayDock{display:none}
-.mobileLotContainer{display:none}
-body.has-tradebar{padding-bottom:90px}
+.mobileReplayDock{display:block;max-width:1100px;margin:0 auto;padding:7px 20px 0}
+.mobileReplayControls{display:grid;grid-template-columns:minmax(0,1fr) 100px 120px;gap:8px;align-items:center}
+.mobileReplayControls button,.mobileReplayControls select{width:100%;min-height:40px;padding:6px 8px;font-size:13px;order:initial}
+.mobileReplayControls select{flex:none;background:#fff}
+.mobileImpulseStatus{margin-top:5px;padding:5px 8px;border:1px solid #c4b5fd;border-radius:7px;background:#f5f3ff;color:#4c1d95;font-size:12px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.mobileImpulseStatus[hidden]{display:none}
+.mobileLotContainer{display:block;margin:10px 0 0}
+.tradeBarInner>.tradeLot{display:none}
+#playBtn,#resetBtn,#speedSel,#impulseStopStatus{display:none}
+body.has-tradebar{padding-bottom:calc(190px + env(safe-area-inset-bottom))}
 select,input[type=datetime-local],input[type=number]{padding:10px;border-radius:8px;border:1px solid #cbd5e1;font-size:15px;min-height:44px;background:#fff;color:#1e293b}
 input[type=range]{flex:1;min-width:150px;min-height:32px}
 .indicatorBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 2px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}
@@ -142,7 +149,6 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
   .sub{font-size:12px}
   #chart{height:340px}
   .controls{gap:8px}
-  #playBtn, #resetBtn, #speedSel, #impulseStopStatus{display:none}
   #zoomTitle, #scaleLockBtn{flex:1 1 100%;text-align:center}
   #zoomSlider{flex:1 1 auto;min-width:100px}
   select{flex:1 1 100%;order:3}
@@ -158,8 +164,6 @@ input[type=range]{flex:1;min-width:150px;min-height:32px}
   .indicatorState{flex:1 1 100%;margin-left:0}
   .periodControl input{width:74px}
   .tradeBarInner{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(70px,1.1fr);padding:8px 10px calc(8px + env(safe-area-inset-bottom));gap:6px}
-  .tradeBarInner>.tradeLot{display:none}
-  .mobileLotContainer{display:block;margin:10px 0 0}
   .tradeLot #tradeLot{width:60px}
   .tradeBarInfo{grid-column:4;min-width:0;text-align:left;font-size:10px;overflow-wrap:anywhere}
   .tradeBarInfo .pnl{font-size:13px}
@@ -416,16 +420,8 @@ const HISTORY_KEY = 'tickReplayTradeHistory_' + PAIR;
 const LOT_KEY = 'tickReplayTradeLot_' + PAIR;
 const tradeLotInput = document.getElementById('tradeLot');
 const tradeLotLabel = tradeLotInput.closest('.tradeLot');
-const desktopTradeBar = document.querySelector('.tradeBarInner');
 const mobileLotContainer = document.getElementById('mobileLotContainer');
-const lotMobileLayout = window.matchMedia('(max-width: 640px)');
-function placeTradeLotControl() {
-  if (lotMobileLayout.matches) mobileLotContainer.appendChild(tradeLotLabel);
-  else desktopTradeBar.prepend(tradeLotLabel);
-}
-if (lotMobileLayout.addEventListener) lotMobileLayout.addEventListener('change', placeTradeLotControl);
-else lotMobileLayout.addListener(placeTradeLotControl);
-placeTradeLotControl();
+mobileLotContainer.appendChild(tradeLotLabel);
 const SESSION_KEY = 'tickReplaySession_' + PAIR;
 let manualLineControls = null;
 const PRACTICE_RUNS_KEY = 'tickReplayPracticeRuns_' + PAIR;
